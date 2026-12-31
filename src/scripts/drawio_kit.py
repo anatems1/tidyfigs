@@ -417,6 +417,8 @@ def latex_for_preview(latex):
     t = re.sub(r"\\(?:textcolor|color)\{[^}]*\}\{((?:[^{}]|\{[^{}]*\})*)\}", r"\1", t)
     t = re.sub(r"\\color\{[^}]*\}", "", t)
     t = t.replace(r"\text{", r"\mathrm{").replace(r"\operatorname{", r"\mathrm{")
+    # MathJax accepts \ge \le \ne; mathtext only knows \geq \leq \neq
+    t = re.sub(r"\\(ge|le|ne)(?![a-zA-Z])", lambda m: "\\" + m.group(1) + "q", t)
     t = t.replace(r"\lVert", r"\Vert").replace(r"\rVert", r"\Vert").replace(r"\displaystyle", "")
     # $$...$$ is display style in MathJax: show fractions full size like MathJax does
     t = re.sub(r"\\(?<![dt])frac", r"\\dfrac", t.replace(r"\tfrac", r"\frac").replace(r"\dfrac", r"\frac"))
@@ -599,6 +601,18 @@ class Diagram:
         or a raw draw.io base style such as 'shape=mxgraph.aws4.lambda'."""
         return self.rect(x, y, w, h, label, shape=kind, **kw)
 
+    def pictogram(self, name, cx, cy, size=48, *, color="primary", sw=None, fill="none", fill_opacity=None,
+                  opacity=None, id=None):
+        """Line pictogram from the shared set (see pictograms.py: 290+ names, search by word), centred on (cx, cy).
+        A native draw.io stencil: colour, line width and size stay editable. sw: px or a role (default size/14)."""
+        import pictograms
+        st = self._shape_style(fill, color, "normal", False, False, None, opacity, fill_opacity)
+        st["strokeWidth"] = self.theme.stroke(sw) if isinstance(sw, str) else round(sw or size / 14, 2)
+        st.update(html="1", aspect="fixed")
+        st.pop("rounded", None)
+        return self._add_vertex(id or f"picto_{name}", cx - size / 2, cy - size / 2, size, size,
+                                "shape=" + pictograms.stencil(name), st)
+
     def ellipse(self, x, y, w, h, label="", **kw):
         return self.rect(x, y, w, h, label, shape="ellipse", **kw)
 
@@ -779,6 +793,32 @@ class Diagram:
         st = {"shape": "image", "html": "1", "imageAspect": 0, "aspect": "fixed",
               "image": f"data:image/svg+xml,{b64}"}  # NOTE: no ';base64' — draw.io style syntax
         return self._add_vertex(id or "svg", x0, y0, W, H, "", st)
+
+    def freeform(self, pts, *, smooth=False, closed=True, fill="neutral", stroke="none", sw="normal", id=None, **kw):
+        """Any outline as ONE NATIVE draw.io shape: click it in draw.io and change fill, line, gradient, opacity, size.
+        pts: [(x, y), ...] on the page; a list of such lists makes one shape of several outlines. smooth: a curve through the points.
+        closed=False: a line (no fill). kw: gradient, gradient_dir, fill_opacity, stroke_opacity, opacity, dashed, dash, shadow.
+        For charts (areas, curves), landscapes, organic shapes. For hundreds of small marks in one object use svg_layer()."""
+        import pictograms
+        lines = pts if isinstance(pts[0][0], (tuple, list)) else [pts]
+        def bez(p):                            # Catmull-Rom through the points, as cubic Beziers
+            n = len(p); out = []
+            at = (lambda i: p[i % n]) if closed else (lambda i: p[max(0, min(n - 1, i))])
+            for i in range(n if closed else n - 1):
+                a, b, c, e = at(i - 1), at(i), at(i + 1), at(i + 2)
+                out.append(((b[0] + (c[0] - a[0]) / 6, b[1] + (c[1] - a[1]) / 6), (c[0] - (e[0] - b[0]) / 6, c[1] - (e[1] - b[1]) / 6), c))
+            return out
+        segs = [(p[0], bez(p) if smooth and len(p) > 2 else [(q,) for q in p[1:]]) for p in lines]
+        allp = [q for p0, ss in segs for q in [p0, *(q for s in ss for q in s)]]
+        x0, y0 = min(q[0] for q in allp), min(q[1] for q in allp)
+        w, h = max(1, max(q[0] for q in allp) - x0), max(1, max(q[1] for q in allp) - y0)
+        f = lambda q: f"{q[0] - x0:.2f} {q[1] - y0:.2f}"  # noqa: E731
+        d = [f"M{f(p0)}" + "".join(("C" if len(s) == 3 else "L") + " ".join(map(f, s)) for s in ss) + ("Z" if closed else "") for p0, ss in segs]
+        dashed, dash = kw.pop("dashed", False), kw.pop("dash", None)
+        st = self._shape_style(fill if closed else "none", stroke, sw, False, dashed or bool(dash), dash, **kw)
+        st.update(html="1")
+        st.pop("rounded", None)
+        return self._add_vertex(id or "freeform", x0, y0, w, h, "shape=" + pictograms.stencil("freeform", d, round(w, 2), round(h, 2)), st)
 
     def polygon(self, pts, *, fill="neutral", stroke="none", fill_opacity=None, stroke_opacity=None,
                 sw="normal", smooth=False, closed=True, dash=None, id=None):

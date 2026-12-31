@@ -11,12 +11,20 @@ Companion to SKILL.md / REFERENCE.md. The complete, runnable set ships inside `d
 | `02_tile_dashboard.py` | A, tier 2 (1024×559 NLP/NLU/NLG infographic; 0.87) | per-panel tint roles, tiles as groups, `fit_row` with identical margins/gaps, emoji icons, branching NLI connectors, fan-in with waypoints, bullets, footer rule |
 | `03_vector_space_plot.py` | A, tier 3 (616×295; 0.98) | wavy `flex_arrow`, axes, rotated label, invisible anchor for attached vectors, dashed cluster circle, attached pointers |
 | `04_complex_manifold.py` | A, tier 4 (1408×768; 0.80) | `surface_mesh`, wireframe z-order, `scatter_in_polygon`/`scatter_along`, `image_crop`, translucent beams, stars, callouts, small-caps title, serif caption |
+| `05_blurry_jpeg.py` | A, tier 1 (400×190 JPEG; 0.98) | attached orthogonal connectors with fixed exits/entries, source and rebuild side by side |
 | `A_methods_pipeline/` | B, process + feedback | swimlane pipeline · layered architecture · numbered cycle |
 | `B_conceptual_framework/` | B, causal framework | causal columns · stepped funnel · concept map |
 | `C_comparison/` | B, trade-offs | rating matrix · method cards · positioning chart (5 INFERRED items) |
 | `D_equation/` | B, LaTeX equation | annotated equation · computation graph · intuition + glossary |
 | `E_matrix_computation/` | B, NMF vs LDA | populated matrix factorization grid · comparative feature spaces · Bayesian plate (own theme.yaml) |
 | `F_metric_manifold_geometry/` | B, metrics & manifolds | metric geometry clusters · divisive & density clustering · manifold projection (own theme.yaml) |
+| `G_infographic_pipeline.py` | C redesign, `print_780` theme | text-card pipeline → illustrated source tiles, icon circles on a track, database stack; every icon from primitives |
+| `H_pictogram_explainer.py` | B, `tidytools` theme | `picto_flow` with one highlighted step, `token_row` with marked words, pictograms that show the load path, counts and cosine computed in the script |
+| `I_flatten_the_curve.py` | B, `tidytools` theme | small multiples from one computed model: leaf-balanced trees, filled curves with peaks, `isotype(..., solid=True)`, one-line message |
+| `J_water_cycle.py` | illustration | `freeform` for hills, water, clouds and river (gradients, opacity), numbered callouts, pictograms as scenery |
+| `K_attention.py` | B, computation | arcs with width = weight, heat map, LaTeX equation, icon trio; all weights computed |
+| `L_screening/` | B, numbers in a passage | flow with exclusions · proportional funnel · one dot per record |
+| `M_messy_flowchart.py` | C, `enhance --flowchart` | a messy chart as input, the full `--map`; before and after in the README |
 
 Run: `python examples/01_two_panel_simple.py [--image SRC] [--out OUT.drawio] [--theme T] [--scale S]`
 (without `--image`, photo crops become labeled placeholders) · `T prototype examples/A_methods_pipeline`.
@@ -435,3 +443,74 @@ re-broken (same words) to fit at 7 pt; passes: 105 colors snapped, 7 sizes → 5
 snapped, 6 edge ends attached. Accepted: "dense; move explanations", "categories dropped from" (6 → 4
 fill categories, intended), "under protanopia" (NLU/NLG panels also identified by position and header
 text). An earlier color pass had flattened these tints to white — the lost-category audit now catches that.
+
+
+---
+## Mode C — batch redesign of a 30-figure thesis set
+
+Target from one interview: thesis, full text width (6.5 in, ≥ 9 pt), colour only (online), Helvetica,
+"shorten; explanations to caption"; palette navy/blue/gray + green/purple accents for extra
+categories; batches of ~5 with a review after each. Result: 30 figures from readiness 12–60 → 100,
+all on 780-px canvases. What the process looked like and what to copy:
+
+**Survey first.** `start_enhance` on every file (`--text <stem>.md --theme house.yaml`) → before
+scores, widths (1050–1440 px), and five files that would not even parse (control characters from
+un-raw LaTeX, escaped quotes, `dashPattern=dash`) → `T repair_drawio`. A contact sheet of the
+`before.png`s showed the real problem: dense bullet cards, raw LaTeX on the canvas, overflowing text.
+That turned "enhance" into "redesign", which was said to the user with one piloted figure before
+committing to the rest.
+
+**Per-figure loop** (kept in a 15-line shell helper):
+```bash
+s=fig_2_7_topic_modeling_trajectory; W=${s}_enhance_work; cp house_theme.yaml $W/theme.yaml
+T brief $W --set target.venue=thesis --set target.column=double --set target.print_mode=color \
+  --set style.font=Helvetica --set content.text_density=shorten --set content.fidelity=redesign --resolve
+python redesign/$s.py                                   # writes "$s#ENHANCED.drawio"
+T enhance "$s#ENHANCED.drawio" -o "$s#ENHANCED.drawio" --theme $W/theme.yaml --brief $W/brief.yaml --math --fit-page 12
+T audit_drawio "$s#ENHANCED.drawio" --brief $W/brief.yaml --theme $W/theme.yaml --out-dir $W --tag after
+```
+then **view** `$W/after_print_preview.png`. Content for each redesign came from the old XML (a small
+extractor printing every label and edge), not from memory — and from the raw value where draw.io had
+eaten text after a bare `<` (a residual threshold of 0.70, "fewer than 10 chunks").
+
+**Active forms that worked** (before → after):
+- topic-model generations with C_V / TD numbers in bullets → three rows with paired horizontal bars
+  (`bar_rows`-style), the dissertation's method as the dark row;
+- "gaps → hypotheses" list → purple gap boxes feeding a navy chapter spine (Ch. 3–6 badges) with one
+  `kpi` number per hypothesis (0.0 % hallucinations, 0.91 diversity, 94.6 % top-1, 82.4 % retrieval);
+- LR vs MLP probe scatter with five overlaid encodings ("very confusing") → two panels of the same
+  points, dashed hyperplane vs folded boundary, misclassified points ringed, `P = 0.51` vs `P_A = 0.88`
+  from the source, accuracies as a zoomed `dot_plot` with the latency column;
+- transformer branches → attention-mask grids (full / lower-triangular / encoder + causal decoder);
+- text-representation eras → one geometry glyph per era (axes, cloud, cone, isotropic circle);
+- document parsing pipeline (three rounds: boxes → chevrons → icons) — the user wanted "more images,
+  fewer words, no code": `examples/G_infographic_pipeline.py`.
+
+Excerpt — two panels of identical data, only the boundary differs:
+```python
+for (px, name, sub, bnd, eq, lr) in panels:      # lr: linear probe panel?
+    d.text(f"**{name}**  {sub}", px, 22, anchor="w", size="label", color="primary")
+    d.rect(px, PY, PW, PH, fill="neutral", fill_opacity="wash", stroke="none", rounded=6)
+    for p in A + intr: d.dot(*T(p), r=4, fill="primary")
+    for p in B:        d.dot(*T(p), r=4, fill="secondary")
+    if lr:             # the overlap the linear probe gets wrong
+        for p in intr: q = T(p); d.dot(q[0], q[1], r=8, fill="none", stroke="text", sw="normal")
+    d.line([T(q) for q in bnd], color="text", sw="thick", dashed=lr)
+    d.text(eq, px + PW - 10, PY + PH - 18, anchor="e", size="label")
+dot_plot(d, 236, 600, RY + 30, [("ProbeLR, CPU", 89.2, 87.5, "0.12 ms"), ("ProbeMLP, CPU", 96.4, 94.8, "0.45 ms"),
+         ("GPT-4o-mini teacher", 97.1, 95.6, "1,250 ms")], 85, 100, ticks=(85, 90, 95, 100),
+         highlight=1, right_col=700)
+```
+
+**Lessons** (now in SKILL.md / REFERENCE.md):
+- design at print size (780 px / `print_780`) — every earlier attempt to enlarge fonts in place overflowed;
+- the audit's 100/100 is necessary, not sufficient: two figures scored 100 and were still "boring" or
+  "confusing" — only the visual check and the user's eye catch that;
+- one accent per meaning across the set (purple = gap / rejected / loop / OOD), headline numbers in
+  tiles, chapter tags on their own line, icons drawn from primitives so the preview tells the truth;
+- previewer artifacts (raw-looking formulas, rectangle fallbacks) cost many iterations before 2.1 —
+  check a suspicious formula once in draw.io instead of rewriting it repeatedly;
+- never let a pass "fix" free lines: pre-2.1 `--attach` bent a spectrum arrow and table rules onto
+  nearby label boxes; it now skips drawn lines, and redesign scripts attach everything themselves;
+- illustrative content stays labeled as such in the report (fitted curves, dot positions, schematic
+  one-hot positions); invented counts were replaced by the source's own numbers.

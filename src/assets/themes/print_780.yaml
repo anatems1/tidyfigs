@@ -1,0 +1,33 @@
+# Print-first theme: draw on a 780-px-wide canvas (12-px margins -> content 12..768) and every
+# label lands at >= 9 pt when the figure is printed 6.5 in wide (thesis full width / journal
+# double column): 16 px x 468 pt / 780 px = 9.6 pt.  For a 3.5-in single column use ~420 px.
+# Navy / blue / gray carry the message; green and purple are optional accents for a 4th/5th category
+# (e.g. "gap" / "rejected" / "loop" in purple). Built in a 30-figure thesis batch (see EXAMPLES.md).
+colors:
+  primary: "#19355d"      # key shapes, emphasis fills (white text), main arrows
+  secondary: "#4276b0"    # highlighted path / winning value / second category
+  neutral: "#a4a4a4"      # context, rejected, frames
+  text: "#000000"
+  background: "#ffffff"
+  green: "#2e7b5a"        # accent category 3 (white text contrast >= 4.5)
+  purple: "#8a4f9e"       # accent category 4: gaps, OOD / null, loops, rejected-but-kept
+fonts:
+  sans:  { family: "Helvetica" }
+  serif: { family: "Times New Roman" }
+  mono:  { family: "Courier New" }
+default_font: sans
+sizes:
+  title: 20        # big words in tiles; never a figure title
+  heading: 17
+  body: 17
+  label: 16        # THE workhorse: every box label, axis tick, legend
+  small: 16        # same as label on purpose: nothing prints below 9 pt
+  equation: 30
+  eq_term: 20
+  eq_small: 20
+  kpi: 28          # headline numbers in result tiles
+line_height: 1.2
+strokes: { hairline: 0.75, thin: 1, normal: 1.5, thick: 2, heavy: 3 }
+opacity: { wash: 8, tint: 18, soft: 35, strong: 60 }
+shape:   { corner_radius: 8, shadow: false }
+spacing: { padding: 10, gap: 16 }

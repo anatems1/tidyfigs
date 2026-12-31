@@ -17,7 +17,8 @@ TOOLS (python drawio_toolkit.py <tool> --help for options)
   image mode : new_build  inspect_image  iterate  compare
   text mode  : analyze_text  new_figures  prototype  finalize
   enhance    : start_enhance  brief  rebuild  enhance  audit_drawio  report
-  shared     : render_preview  lint_drawio  faithful
+  shared     : render_preview  lint_drawio  faithful  repair_drawio  contact_sheet
+               pictograms [search WORD | sheet OUT.svg]
   libraries  : drawio_kit (builder)  figlib (figure components)  drawio_doc (edit existing files)
 
 Cache dir: $DRAWIO_TOOLKIT_HOME, else ~/.cache/drawio_toolkit/<version>-<hash>, else a temp dir.
@@ -30,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 
-VERSION = "2.0"
+VERSION = "2.2"
 FILES = {}
 
 # ================================================================================================
@@ -1016,6 +1017,68 @@ if __name__ == "__main__":
 '''
 
 # ================================================================================================
+FILES['scripts/contact_sheet.py'] = r'''#!/usr/bin/env python3
+"""
+contact_sheet.py — one overview PNG for a batch of figures (review many enhancements at once).
+
+    python contact_sheet.py OUT.png a.drawio b#ENHANCED.drawio c.png ... [--cols 2] [--width 780]
+    python contact_sheet.py OUT.png --glob "figs/*#ENHANCED.drawio" --cols 3
+
+.drawio inputs are rendered with the built-in previewer; .png inputs are used as they are. Each
+cell is labelled with the file stem. View the sheet, then open single previews for detail.
+"""
+from __future__ import annotations
+
+import argparse
+import glob as _glob
+import os
+import subprocess
+import sys
+import tempfile
+
+from PIL import Image, ImageDraw
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def as_png(path, tmp):
+    if path.lower().endswith(".png"):
+        return path
+    out = os.path.join(tmp, os.path.basename(path).replace("#", "_") + ".png")
+    subprocess.run([sys.executable, os.path.join(HERE, "render_preview.py"), path, "-o", out],
+                   check=True, capture_output=True)
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("out"); ap.add_argument("files", nargs="*")
+    ap.add_argument("--glob"); ap.add_argument("--cols", type=int, default=2)
+    ap.add_argument("--width", type=int, default=780, help="cell width in px")
+    a = ap.parse_args()
+    files = list(a.files) + (sorted(_glob.glob(a.glob)) if a.glob else [])
+    if not files:
+        sys.exit("no input files")
+    with tempfile.TemporaryDirectory() as tmp:
+        ims = []
+        for f in files:
+            im = Image.open(as_png(f, tmp)).convert("RGB"); im.thumbnail((a.width, 4000))
+            ims.append((os.path.splitext(os.path.basename(f))[0], im))
+    rows = [ims[i:i + a.cols] for i in range(0, len(ims), a.cols)]
+    H = sum(max(i.height for _, i in r) + 30 for r in rows) + 10
+    sheet = Image.new("RGB", (a.cols * (a.width + 10) + 10, H), "white"); dr = ImageDraw.Draw(sheet); y = 5
+    for r in rows:
+        for c, (name, im) in enumerate(r):
+            x = 10 + c * (a.width + 10); dr.text((x, y), name, fill="black"); sheet.paste(im, (x, y + 16))
+        y += max(i.height for _, i in r) + 30
+    sheet.save(a.out); print(f"wrote {a.out} ({len(ims)} figures)")
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+# ================================================================================================
 FILES['scripts/drawio_doc.py'] = r'''"""
 drawio_doc — load, inspect and edit an EXISTING .drawio file (any origin: image-to-drawio,
 text-to-drawio, hand-made). Complements drawio_kit (which builds new diagrams).
@@ -1804,6 +1867,8 @@ def latex_for_preview(latex):
     t = re.sub(r"\\(?:textcolor|color)\{[^}]*\}\{((?:[^{}]|\{[^{}]*\})*)\}", r"\1", t)
     t = re.sub(r"\\color\{[^}]*\}", "", t)
     t = t.replace(r"\text{", r"\mathrm{").replace(r"\operatorname{", r"\mathrm{")
+    # MathJax accepts \ge \le \ne; mathtext only knows \geq \leq \neq
+    t = re.sub(r"\\(ge|le|ne)(?![a-zA-Z])", lambda m: "\\" + m.group(1) + "q", t)
     t = t.replace(r"\lVert", r"\Vert").replace(r"\rVert", r"\Vert").replace(r"\displaystyle", "")
     # $$...$$ is display style in MathJax: show fractions full size like MathJax does
     t = re.sub(r"\\(?<![dt])frac", r"\\dfrac", t.replace(r"\tfrac", r"\frac").replace(r"\dfrac", r"\frac"))
@@ -1986,6 +2051,18 @@ class Diagram:
         or a raw draw.io base style such as 'shape=mxgraph.aws4.lambda'."""
         return self.rect(x, y, w, h, label, shape=kind, **kw)
 
+    def pictogram(self, name, cx, cy, size=48, *, color="primary", sw=None, fill="none", fill_opacity=None,
+                  opacity=None, id=None):
+        """Line pictogram from the shared set (see pictograms.py: 290+ names, search by word), centred on (cx, cy).
+        A native draw.io stencil: colour, line width and size stay editable. sw: px or a role (default size/14)."""
+        import pictograms
+        st = self._shape_style(fill, color, "normal", False, False, None, opacity, fill_opacity)
+        st["strokeWidth"] = self.theme.stroke(sw) if isinstance(sw, str) else round(sw or size / 14, 2)
+        st.update(html="1", aspect="fixed")
+        st.pop("rounded", None)
+        return self._add_vertex(id or f"picto_{name}", cx - size / 2, cy - size / 2, size, size,
+                                "shape=" + pictograms.stencil(name), st)
+
     def ellipse(self, x, y, w, h, label="", **kw):
         return self.rect(x, y, w, h, label, shape="ellipse", **kw)
 
@@ -2166,6 +2243,32 @@ class Diagram:
         st = {"shape": "image", "html": "1", "imageAspect": 0, "aspect": "fixed",
               "image": f"data:image/svg+xml,{b64}"}  # NOTE: no ';base64' — draw.io style syntax
         return self._add_vertex(id or "svg", x0, y0, W, H, "", st)
+
+    def freeform(self, pts, *, smooth=False, closed=True, fill="neutral", stroke="none", sw="normal", id=None, **kw):
+        """Any outline as ONE NATIVE draw.io shape: click it in draw.io and change fill, line, gradient, opacity, size.
+        pts: [(x, y), ...] on the page; a list of such lists makes one shape of several outlines. smooth: a curve through the points.
+        closed=False: a line (no fill). kw: gradient, gradient_dir, fill_opacity, stroke_opacity, opacity, dashed, dash, shadow.
+        For charts (areas, curves), landscapes, organic shapes. For hundreds of small marks in one object use svg_layer()."""
+        import pictograms
+        lines = pts if isinstance(pts[0][0], (tuple, list)) else [pts]
+        def bez(p):                            # Catmull-Rom through the points, as cubic Beziers
+            n = len(p); out = []
+            at = (lambda i: p[i % n]) if closed else (lambda i: p[max(0, min(n - 1, i))])
+            for i in range(n if closed else n - 1):
+                a, b, c, e = at(i - 1), at(i), at(i + 1), at(i + 2)
+                out.append(((b[0] + (c[0] - a[0]) / 6, b[1] + (c[1] - a[1]) / 6), (c[0] - (e[0] - b[0]) / 6, c[1] - (e[1] - b[1]) / 6), c))
+            return out
+        segs = [(p[0], bez(p) if smooth and len(p) > 2 else [(q,) for q in p[1:]]) for p in lines]
+        allp = [q for p0, ss in segs for q in [p0, *(q for s in ss for q in s)]]
+        x0, y0 = min(q[0] for q in allp), min(q[1] for q in allp)
+        w, h = max(1, max(q[0] for q in allp) - x0), max(1, max(q[1] for q in allp) - y0)
+        f = lambda q: f"{q[0] - x0:.2f} {q[1] - y0:.2f}"  # noqa: E731
+        d = [f"M{f(p0)}" + "".join(("C" if len(s) == 3 else "L") + " ".join(map(f, s)) for s in ss) + ("Z" if closed else "") for p0, ss in segs]
+        dashed, dash = kw.pop("dashed", False), kw.pop("dash", None)
+        st = self._shape_style(fill if closed else "none", stroke, sw, False, dashed or bool(dash), dash, **kw)
+        st.update(html="1")
+        st.pop("rounded", None)
+        return self._add_vertex(id or "freeform", x0, y0, w, h, "shape=" + pictograms.stencil("freeform", d, round(w, 2), round(h, 2)), st)
 
     def polygon(self, pts, *, fill="neutral", stroke="none", fill_opacity=None, stroke_opacity=None,
                 sw="normal", smooth=False, closed=True, dash=None, id=None):
@@ -2508,6 +2611,9 @@ Passes (each logs what it changed to stdout and, with --log, appends to a CHANGE
   --strokes       snap stroke widths to theme stroke roles; unify arrow-head sizes (--head 6)
   --align         snap near-miss alignments (<= --tol px, default 3) among comparable shapes
   --attach        attach free edge ends lying within --attach-tol px (default 8) of a shape border
+  --flowchart     only for box-and-arrow charts, not part of --all: attaches both ends of every arrow at the middle of
+                  a side, makes near-equal boxes equal, lines up rows, evens gaps, one line width and arrow head, and
+                  puts each label next to its arrow. Replaces --align and --attach
   --fit-page M    move content to (M, M) and set the page to content + 2M
   --math          turn the diagram math flag on if any label is $$LaTeX$$
 Default output: "<stem>#ENHANCED.drawio" next to the input (suffix configurable with --suffix).
@@ -2766,11 +2872,23 @@ def pass_align(doc, log, tol=3.0):
 
 
 def pass_attach(doc, log, tol=8.0):
-    verts = [v for v in doc.vertices() if not v.is_text and not v.is_image and v.abs_geo() and v.abs_geo()[2] > 1]
+    def _invisible(v):   # label-only boxes (no fill, no stroke) must never capture an axis/arrow end
+        st = v.el.get("style") or ""
+        return ("fillColor=none" in st or "fillColor" not in st) and ("strokeColor=none" in st)
+    verts = [v for v in doc.vertices() if not v.is_text and not v.is_image and not _invisible(v)
+             and v.abs_geo() and v.abs_geo()[2] > 1]
     n = 0
     for e in doc.edges():
+        st = e.el.get("style") or ""
+        heads = {"source": "startArrow=" in st and "startArrow=none" not in st,
+                 "target": "endArrow=none" not in st}
+        both_free = not e.el.get("source") and not e.el.get("target")
         for side, ptag in (("source", "sourcePoint"), ("target", "targetPoint")):
             if e.el.get(side):
+                continue
+            # drawn lines (axes, icon strokes, rules) are not connectors: only attach an end that
+            # carries an arrowhead, or the free end of an edge already attached at the other end
+            if both_free and not heads[side]:
                 continue
             g_el = e.geo_el
             p = next((p for p in (g_el.findall("mxPoint") if g_el is not None else []) if p.get("as") == ptag), None)
@@ -2790,6 +2908,100 @@ def pass_attach(doc, log, tol=8.0):
                 e.set_style(**{("exitX" if side == "source" else "entryX"): None, ("exitY" if side == "source" else "entryY"): None})
                 n += 1
     log(f"attach: {n} free edge ends attached to the shape they touch")
+
+
+def pass_flowchart(doc, theme, log, tol=9.0, attach_tol=16.0):
+    """For box-and-arrow charts only (never for plots): every arrow is attached at both ends in the middle of a side, boxes of similar size
+    become equal, rows and columns line up with equal gaps, one line width, one arrow head, labels stand next to their arrow."""
+    strokes, sizes, colors = theme.get("strokes") or {}, theme.get("sizes") or {}, theme.get("colors") or {}
+    line = float(strokes.get("normal", 1.5))
+    boxes = [v for v in doc.vertices() if not v.is_text and not v.is_image and v.plain.strip() and v.abs_geo() and v.abs_geo()[2] >= 14]
+    med = lambda s: sorted(s)[len(s) // 2]  # noqa: E731
+    mid = lambda v: (lambda g: (g[0] + g[2] / 2, g[1] + g[3] / 2))(v.abs_geo())  # noqa: E731
+    # 1. arrows: which box, and which of its sides, did each end mean?
+    links = []
+    for e in doc.edges():
+        if e.get("shape") == "flexArrow" or (e.get("endArrow") == "none" and e.get("startArrow", "none") == "none"):
+            continue
+        ends = []
+        for side, ptag in (("source", "sourcePoint"), ("target", "targetPoint")):
+            v = next((b for b in boxes if b.id == e.el.get(side)), None)
+            p = next((p for p in e.geo_el.findall("mxPoint") if p.get("as") == ptag), None) if e.geo_el is not None else None
+            fx = None
+            if v is None and p is not None:
+                x, y = float(p.get("x", 0)), float(p.get("y", 0))
+                def dist(b):
+                    g = b.abs_geo(); return math.hypot(max(g[0] - x, 0, x - g[0] - g[2]), max(g[1] - y, 0, y - g[1] - g[3]))
+                v = min(boxes, key=dist, default=None)
+                if v is not None and dist(v) > attach_tol:
+                    v = None
+                if v is not None:
+                    g = v.abs_geo()
+                    fx = min(((0, .5), (1, .5), (.5, 0), (.5, 1)), key=lambda f: math.hypot(g[0] + f[0] * g[2] - x, g[1] + f[1] * g[3] - y))
+            ends.append((v, fx, p))
+        if ends[0][0] is None or ends[1][0] is None or ends[0][0] is ends[1][0]:
+            continue
+        links.append([e, *ends])
+    # 2. boxes: near-equal ones become equal, then rows, equal gaps, columns
+    plain = [b for b in boxes if not any(t in b.tokens or b.get("shape") == t for t in ("rhombus", "ellipse", "triangle"))]
+    same = 0
+    if len(plain) > 2:
+        W, H = med([b.abs_geo()[2] for b in plain]), med([b.abs_geo()[3] for b in plain])
+        for b in plain:
+            g = b.abs_geo()
+            if abs(g[2] / W - 1) <= .25 and abs(g[3] / H - 1) <= .25:
+                b.set_abs_geo(x=g[0] + (g[2] - W) / 2, y=g[1] + (g[3] - H) / 2, w=W, h=H); same += 1
+    from drawio_kit import measure_line
+    for b in boxes:                                                                  # a diamond holds text only in its middle half
+        if b not in plain and "rhombus" in (*b.tokens, b.get("shape")):
+            g, px = b.abs_geo(), float(sizes.get("body", b.get("fontSize", 12)))
+            need = 1.6 * max(measure_line([dict(text=t, bold=False, italic=False)], "Helvetica", px) for t in b.plain.split("\n"))
+            if g[2] < need: b.set_abs_geo(x=g[0] - (need - g[2]) / 2, w=need)
+    row = {}
+    for b in sorted(boxes, key=lambda b: mid(b)[1]):
+        k = next((k for k in row if abs(k - mid(b)[1]) <= 2 * tol), None)
+        row.setdefault(mid(b)[1] if k is None else k, []).append(b)
+    for bs in row.values():
+        y = med([mid(b)[1] for b in bs]); bs.sort(key=lambda b: mid(b)[0])
+        for b in bs: b.set_abs_geo(y=y - b.abs_geo()[3] / 2)
+        gaps = [q.abs_geo()[0] - p.abs_geo()[0] - p.abs_geo()[2] for p, q in zip(bs, bs[1:])]
+        if len(gaps) > 1 and min(gaps) > 0 and max(gaps) <= 1.8 * min(gaps):       # meant to be equal
+            x = bs[0].abs_geo()[0]
+            for b in bs: b.set_abs_geo(x=x); x += b.abs_geo()[2] + sum(gaps) / len(gaps)
+    for _, (a, _, _), (b, _, _) in links:                                             # a box straight above or below its partner
+        d = mid(a)[0] - mid(b)[0]
+        if 0 < abs(d) <= 5 * tol and abs(mid(a)[1] - mid(b)[1]) > b.abs_geo()[3]:
+            b.set_abs_geo(x=b.abs_geo()[0] + d)
+    # 3. one look
+    corner = sum(b.get("rounded") == "1" for b in plain) * 2 >= len(plain)
+    for b in boxes:
+        b.set_style(strokeWidth=line, fontSize=sizes.get("body", b.get("fontSize")))
+        if b in plain:
+            b.set_style(rounded=1, absoluteArcSize=1, arcSize=16) if corner else b.set_style(rounded=0)
+    ink = colors.get("text", "#000000")
+    labels = [t for t in doc.vertices() if t.is_text]
+    for e, (a, fa, pa), (b, fb, pb) in links:
+        for side, v, f, p, n in (("source", a, fa, pa, "exit"), ("target", b, fb, pb, "entry")):
+            if f is None: continue
+            e.el.set(side, v.id); e.geo_el.remove(p)
+            e.set_style(**{n + "X": f[0], n + "Y": f[1], n + "Dx": 0, n + "Dy": 0})
+        way = e.geo_el.find("Array")
+        if way is not None and fa and fb and len(way) == 1:                          # one bend: draw.io finds it from the two sides
+            e.geo_el.remove(way)
+        e.set_style(edgeStyle="orthogonalEdgeStyle", rounded=1, strokeWidth=line, endArrow="block", endFill=1, endSize=6)
+        c = e.get("strokeColor", "#000000")
+        if not is_hex(c) or math.hypot(*to_lab(hex2rgb(c))[1:]) < 25: e.set_style(strokeColor=ink)      # grey or black; coloured arrows mean something
+        if fa is None or fb is None: continue
+        A, B = a.abs_geo(), b.abs_geo()
+        p, q = (A[0] + fa[0] * A[2], A[1] + fa[1] * A[3]), (B[0] + fb[0] * B[2], B[1] + fb[1] * B[3])
+        mx, my = (p[0] + q[0]) / 2, (p[1] + q[1]) / 2
+        near = [t for t in labels if math.hypot(mid(t)[0] - mx, mid(t)[1] - my) < 60 and (abs(p[0] - q[0]) < 1 or abs(p[1] - q[1]) < 1)]
+        if near:
+            t = min(near, key=lambda t: math.hypot(mid(t)[0] - mx, mid(t)[1] - my)); g = t.abs_geo(); labels.remove(t)
+            if abs(p[1] - q[1]) < 1: t.set_abs_geo(x=mx - g[2] / 2, y=my - g[3] - 2).set_style(align="center")
+            else: t.set_abs_geo(x=mx + 8, y=my - g[3] / 2 - 2).set_style(align="left", spacingLeft=0)
+            t.set_style(fontSize=sizes.get("small", t.get("fontSize")), fontColor=ink)
+    log(f"flowchart: {len(links)} arrows attached at both ends, {same} boxes made equal, {len(row)} rows lined up, one line width and arrow head")
 
 
 def pass_fit(doc, log, margin=16.0):
@@ -2822,8 +3034,9 @@ def run(src, out=None, theme=None, brief=None, **opts):
     if opts.get("sizes"): pass_sizes(doc, th, br, log, opts.get("to_theme", False),
                                      theme_path=theme if isinstance(theme, str) and opts.get("update_theme") else None)
     if opts.get("strokes"): pass_strokes(doc, th, log, opts.get("head"))
-    if opts.get("attach"): pass_attach(doc, log, opts.get("attach_tol", 8.0))
-    if opts.get("align"): pass_align(doc, log, opts.get("tol", 3.0))
+    if opts.get("attach") and not opts.get("flowchart"): pass_attach(doc, log, opts.get("attach_tol", 8.0))
+    if opts.get("align") and not opts.get("flowchart"): pass_align(doc, log, opts.get("tol", 3.0))
+    if opts.get("flowchart"): pass_flowchart(doc, th, log, max(9.0, opts.get("tol", 9.0)), max(16.0, opts.get("attach_tol", 16.0)))
     if opts.get("fit_page") is not None: pass_fit(doc, log, opts["fit_page"])
     if opts.get("math"): pass_math(doc, log)
     out = out or enhanced_path(src, opts.get("suffix", "#ENHANCED"))
@@ -2838,6 +3051,7 @@ def main():
     ap.add_argument("--suffix", default="#ENHANCED")
     for f in ("colors", "fonts", "sizes", "strokes", "align", "attach", "math", "all"):
         ap.add_argument("--" + f, action="store_true")
+    ap.add_argument("--flowchart", action="store_true", help="box-and-arrow charts: attach, equalise, line up, one arrow style (not part of --all)")
     ap.add_argument("--fit-page", type=float, default=None)
     ap.add_argument("--to-theme", action="store_true", help="with --sizes: snap size levels to theme roles")
     ap.add_argument("--update-theme", action="store_true", help="with --sizes: write raised sizes back into the theme")
@@ -2852,7 +3066,7 @@ def main():
     forced = dict(m.split("=", 1) for m in a.map)
     print("enhance passes:")
     out, lines = run(a.drawio, a.out, a.theme, a.brief, colors=a.colors, fonts=a.fonts, sizes=a.sizes, strokes=a.strokes,
-                     align=a.align, attach=a.attach, math=a.math, fit_page=a.fit_page, max_de=a.max_de, map=forced,
+                     align=a.align, attach=a.attach, flowchart=a.flowchart, math=a.math, fit_page=a.fit_page, max_de=a.max_de, map=forced,
                      family=a.family, head=a.head, to_theme=a.to_theme, update_theme=a.update_theme, add_roles=a.add_roles, tol=a.tol, attach_tol=a.attach_tol, suffix=a.suffix)
     if a.log:
         with open(a.log, "a", encoding="utf-8") as fh:
@@ -2983,8 +3197,9 @@ MUTED = dict(fill="neutral", fill_opacity="tint", stroke="neutral", sw="normal",
 GHOST = dict(fill="none", stroke="neutral", sw="thin", rounded=10, dashed=True)
 
 __all__ = ["NODE", "SOFT", "DARK", "MUTED", "GHOST", "style", "pill", "lane", "chain", "cycle", "layers",
+           "kpi_tile", "bar_rows", "dot_plot", "icon",
            "frame", "bracket", "spread", "annotated_equation", "rating_dots", "rating_legend", "card",
-           "continuum", "legend", "badge", "axes", "table", "connect", "eq"]
+           "continuum", "legend", "badge", "axes", "table", "connect", "eq", "picto_tile", "picto_flow", "isotype", "token_row"]
 
 
 def style(base, **over):
@@ -3250,6 +3465,174 @@ def table(d, x, y, col_widths, headers, rows, row_h=52, header_h=36, cell=None, 
                 d.text(val, cx + 14, ry + row_h / 2, anchor="w", size="body")
             cx += w
         out.append((x, ry, total, row_h))
+    return out
+
+
+
+# ================================================================================================
+# Infographic components (added after a 30-figure thesis batch: users preferred icons, headline
+# numbers and short labels over text cards). All are drawn from plain primitives, so draw.io and the
+# previewer render them identically. Sizes assume the print_780 theme (label = 16 px).
+
+def kpi_tile(d, x, y, w, h, big, label, sub=None, hue="secondary", id=None):
+    """Headline-result tile: big number (size 'kpi', bold, in `hue`) over a bold label and an optional
+    'from -> to' line. Use 2-4 in a row for the results a figure exists to report."""
+    d.rect(x, y, w, h, id=id, fill=hue, fill_opacity="wash", stroke="none", rounded=8)
+    d.text(f"**{big}**", x + w / 2, y + h * 0.31, size="kpi", color=hue)
+    d.text(f"**{label}**" + (f"\n{sub}" if sub else ""), x + w / 2, y + h * 0.71, size="label")
+    return (x, y, w, h)
+
+
+def bar_rows(d, x, y, rows, label_w=96, bar_w=220, row_h=26, value_fmt="{:.1%}", hue="primary",
+             highlight=None, track=True, value_w=60):
+    """Horizontal bars with a label column and right-aligned values: rows = [(label, value 0..1)].
+    `highlight` = index drawn in `secondary`. Returns the y after the last row."""
+    for i, (lab, v) in enumerate(rows):
+        yy = y + i * row_h
+        d.text(lab, x, yy, anchor="w", size="label")
+        if track:
+            d.rect(x + label_w, yy - 8, bar_w, 16, fill="neutral", fill_opacity="tint", stroke="none", rounded=3)
+        d.rect(x + label_w, yy - 8, max(2, bar_w * v), 16, fill="secondary" if i == highlight else hue,
+               stroke="none", rounded=3)
+        d.text(value_fmt.format(v), x + label_w + bar_w + value_w, yy, anchor="e", size="label")
+    return y + len(rows) * row_h
+
+
+def dot_plot(d, x0, x1, y, rows, lo, hi, ticks=(), label_x=None, highlight=None, right_col=None,
+             row_h=30, marks=(("primary", True), ("primary", False))):
+    """Close values on a zoomed axis (e.g. accuracies 85-100 %): rows = [(name, v1, v2[, right_text])].
+    v1 = filled dot, v2 = hollow dot, joined by a grey bar; the axis range is printed as ticks so the
+    zoom is honest. `right_col` = x of an extra text column (e.g. latency)."""
+    X = lambda v: x0 + (v - lo) / (hi - lo) * (x1 - x0)
+    lx = label_x if label_x is not None else x0 - 14
+    for r, row in enumerate(rows):
+        nm, a, b = row[:3]; yy = y + r * row_h; hi_r = r == highlight
+        d.text(f"**{nm}**" if hi_r else nm, lx, yy, anchor="e", size="label")
+        d.line([(x0, yy), (x1, yy)], color="neutral", sw="hairline", dashed=True)
+        d.line([(X(min(a, b)), yy), (X(max(a, b)), yy)], color="neutral", sw="thick")
+        d.dot(X(a), yy, r=6, fill=marks[0][0])
+        d.dot(X(b), yy, r=6, fill="background", stroke=marks[1][0], sw="thick")
+        if right_col is not None and len(row) > 3:
+            d.text(f"**{row[3]}**" if hi_r else row[3], right_col, yy, size="label")
+    ay = y + len(rows) * row_h - 8
+    for t in ticks:
+        d.text(f"{t:g}%" if hi > 1 else f"{t:g}", X(t), ay, size="label")
+    return ay
+
+
+def icon(d, kind, cx, cy, col="primary", s=1.0, fill="background"):
+    """Small pictograms from primitives (~40-50 px at s=1), for infographic tiles and step circles.
+    kinds: page, pages, book, person, funnel, snow (frozen), globe, xmark, db (database stack),
+    magnifier, table, image, clipboard, warning. Draw white-on-navy by passing col="background"."""
+    k = s
+    def ln(pts, sw="normal"):
+        d.line([(cx + a * k, cy + b * k) for a, b in pts], color=col, sw=sw)
+    if kind in ("page", "pages"):
+        offs = [(6, 6), (0, 0), (-6, -6)] if kind == "pages" else [(0, 0)]
+        for ox, oy in offs:
+            d.rect(cx + (ox - 17) * k, cy + (oy - 22) * k, 34 * k, 44 * k, fill=fill, stroke=col, sw="normal", rounded=3)
+        for i in range(3):
+            ln([(-10 - 6 * (kind == "pages"), -10 + 9 * i - 6 * (kind == "pages")),
+                (10 - 6 * (kind == "pages"), -10 + 9 * i - 6 * (kind == "pages"))])
+    elif kind == "book":
+        for sx in (-1, 1):
+            d.rect(cx + (-22 if sx < 0 else 1) * k, cy - 17 * k, 21 * k, 34 * k, fill=col, fill_opacity="soft",
+                   stroke=col, sw="normal", rounded=2)
+        for i in range(3):
+            ln([(-17, -8 + 8 * i), (-5, -8 + 8 * i)], "thin"); ln([(5, -8 + 8 * i), (17, -8 + 8 * i)], "thin")
+    elif kind == "person":
+        d.rect(cx - 7 * k, cy - 18 * k, 14 * k, 14 * k, shape="ellipse", fill=col, stroke="none")
+        d.rect(cx - 13 * k, cy - 1 * k, 26 * k, 18 * k, fill=col, stroke="none", rounded=int(9 * k))
+    elif kind == "funnel":
+        ln([(-20, -14), (20, -14)], "thick"); ln([(-20, -14), (-4, 4), (-4, 16)], "thick"); ln([(20, -14), (4, 4), (4, 16)], "thick")
+    elif kind == "snow":
+        for a in (0, 60, 120):
+            r = math.radians(a); ln([(-16 * math.cos(r), -16 * math.sin(r)), (16 * math.cos(r), 16 * math.sin(r))], "thick")
+    elif kind == "globe":
+        d.rect(cx - 18 * k, cy - 18 * k, 36 * k, 36 * k, shape="ellipse", fill="none", stroke=col, sw="normal")
+        d.rect(cx - 8 * k, cy - 18 * k, 16 * k, 36 * k, shape="ellipse", fill="none", stroke=col, sw="thin")
+        ln([(-18, 0), (18, 0)], "thin")
+    elif kind == "xmark":
+        ln([(-14, -14), (14, 14)], "thick"); ln([(-14, 14), (14, -14)], "thick")
+    elif kind == "db":
+        d.rect(cx - 30 * k, cy - 18 * k, 60 * k, 52 * k, fill=col, stroke="none")
+        for yy in (-18, 0, 18):
+            d.rect(cx - 30 * k, cy + (yy - 8) * k, 60 * k, 16 * k, shape="ellipse", fill=col, stroke="background", sw="normal")
+        d.rect(cx - 30 * k, cy + 26 * k, 60 * k, 16 * k, shape="ellipse", fill=col, stroke=col, sw="normal")
+    elif kind == "magnifier":
+        d.rect(cx - 14 * k, cy - 16 * k, 26 * k, 26 * k, shape="ellipse", fill=fill, stroke=col, sw="thick")
+        ln([(8, 8), (18, 20)], "heavy")
+    elif kind == "table":
+        for r in range(3):
+            for c in range(3):
+                d.rect(cx + (-21 + 14 * c) * k, cy + (-18 + 12 * r) * k, 14 * k, 12 * k, fill=fill, stroke=col, sw="thin")
+    elif kind == "image":
+        d.rect(cx - 22 * k, cy - 18 * k, 44 * k, 34 * k, fill=fill, stroke=col, sw="normal", rounded=3)
+        ln([(-18, 12), (-4, -4), (6, 6), (12, 0), (18, 12)]); d.dot(cx + 10 * k, cy - 10 * k, r=3 * k, fill=col)
+    elif kind == "clipboard":
+        d.rect(cx - 17 * k, cy - 20 * k, 34 * k, 44 * k, fill=col, fill_opacity="soft", stroke=col, sw="normal", rounded=3)
+        d.rect(cx - 9 * k, cy - 26 * k, 18 * k, 10 * k, fill=col, stroke="none", rounded=2)
+        for i in range(3):
+            ln([(-11, -6 + 8 * i), (11, -6 + 8 * i)])
+    elif kind == "warning":
+        ln([(0, -14), (14, 12), (-14, 12), (0, -14)], "thick"); ln([(0, -5), (0, 4)], "thick")
+    else:
+        d.pictogram(kind, cx, cy, 44 * s, color=col)      # any name of the shared set (pictograms.py)
+
+
+# ================================================================================================
+# Pictogram components: 290+ line pictograms from one set (pictograms.py), so a whole paper, poster and
+# video share the same drawings. d.pictogram(name, cx, cy, size) places one; these arrange several.
+
+def picto_tile(d, x, y, w, h, name, label, sub=None, hue="secondary", size=None, id=None):
+    """Tinted tile: pictogram over a bold label and an optional small line."""
+    s = size or min(w * 0.42, h * 0.44)
+    d.rect(x, y, w, h, id=id, fill=hue, fill_opacity="wash", stroke="none", rounded=True)
+    d.pictogram(name, x + w / 2, y + h * (0.34 if sub else 0.38), s, color=hue)
+    d.text(f"**{label}**", x + w / 2, y + h * (0.68 if sub else 0.8), size="label")
+    if sub:
+        d.text(sub, x + w / 2, y + h * 0.86, size="small", color="neutral")
+    return (x, y, w, h)
+
+
+def picto_flow(d, x0, x1, y, steps, r=28, hue="primary", highlight=None, numbered=False):
+    """Pictograms in circles on a track, evenly from x0 to x1. steps: [(pictogram, label[, sub])].
+    highlight: index drawn in 'secondary'. Returns the circle ids (attach edges to them)."""
+    n = len(steps); ids = []
+    X = [x0 + (x1 - x0) * i / max(1, n - 1) for i in range(n)]
+    for i, (name, label, *sub) in enumerate(steps):
+        c = "secondary" if i == highlight else hue
+        ids.append(d.circle(X[i], y, r, fill=c, stroke="none", id=f"flow_{name}"))
+        d.pictogram(name, X[i], y, r * 1.05, color="background")
+        d.text(f"**{i + 1}  {label}**" if numbered else f"**{label}**", X[i], y + r + 18, size="label")
+        if sub and sub[0]:
+            d.text(sub[0], X[i], y + r + 37, size="small", color="neutral")
+    for a, b in zip(ids, ids[1:]):
+        d.edge([], src=a, tgt=b, exit=(1, 0.5), entry=(0, 0.5), color=hue, sw="thick", head_size=6)
+    return ids
+
+
+def isotype(d, x, y, name, k, n, *, cols=10, size=26, gap=6, on="secondary", off="neutral", solid=False):
+    """'k of n' as pictograms (an isotype chart): the first k in colour, the rest pale. solid: filled shapes. Returns its height."""
+    for i in range(n):
+        cx, cy = x + (i % cols) * (size + gap) + size / 2, y + (i // cols) * (size + gap) + size / 2
+        d.pictogram(name, cx, cy, size, color=on if i < k else off, opacity=None if i < k else 45,
+                    fill=(on if i < k else off) if solid else "none")
+    return -(-n // cols) * (size + gap) - gap
+
+
+def token_row(d, x, y, tokens, marks=None, h=30, gap=8, size="label", max_w=None):
+    """Words as chips, left to right (wraps at max_w). marks: {token or index: hue}. Returns [(x, y, w, h)]."""
+    marks, out, cx, cy = marks or {}, [], x, y
+    px = d.theme.size(size)
+    for i, t in enumerate(tokens):
+        w = max(h, round(len(t) * px * 0.56 + 20))
+        if max_w and cx + w > x + max_w:
+            cx, cy = x, cy + h + gap
+        hue = marks.get(i, marks.get(t))
+        d.rect(cx, cy, w, h, t, fill=hue or "background", fill_opacity="tint" if hue else None,
+               stroke=hue or "neutral", sw="normal", rounded=h / 2, size=size, bold=bool(hue))
+        out.append((cx, cy, w, h)); cx += w + gap
     return out
 '''
 
@@ -4058,7 +4441,7 @@ def lint(path, theme_path=None, scale=1.0, max_items=25):
             continue
         x, y, w, h = g
         kind = ("group" if "group" in tokens else "text" if "text" in tokens else
-                "image" if kv.get("shape") == "image" else kv.get("shape") or next((t for t in tokens if t in ("ellipse", "rhombus", "triangle")), "rect"))
+                "image" if kv.get("shape") == "image" else "pictogram" if (kv.get("shape") or "").startswith("stencil(") else kv.get("shape") or next((t for t in tokens if t in ("ellipse", "rhombus", "triangle")), "rect"))
         kinds[kind] += 1
         rot = abs(fnum(kv, "rotation", 0)) % 180
         bx, by, bw, bh = (x + w / 2 - h / 2, y + h / 2 - w / 2, h, w) if 45 < rot < 135 else (x, y, w, h)
@@ -4118,7 +4501,7 @@ def lint(path, theme_path=None, scale=1.0, max_items=25):
     for c in verts:
         tokens, kv = parse_style(c.get("style"))
         g = ag(c.get("id"))
-        if not g or "group" in tokens or "text" in tokens or kv.get("shape") == "image":
+        if not g or "group" in tokens or "text" in tokens or kv.get("shape") == "image" or (kv.get("shape") or "").startswith("stencil("):
             continue
         if g[2] >= 14 and g[3] >= 14 and kv.get("fillColor", "") != "none" or (g[2] >= 14 and g[3] >= 14 and kv.get("strokeColor") not in (None, "none")):
             boxes.append((c.get("id"), g))
@@ -4148,7 +4531,7 @@ def lint(path, theme_path=None, scale=1.0, max_items=25):
     for c in verts:
         tokens, kv = parse_style(c.get("style"))
         g = ag(c.get("id"))
-        if not g or "group" in tokens or "text" in tokens or kv.get("shape") == "image":
+        if not g or "group" in tokens or "text" in tokens or kv.get("shape") == "image" or (kv.get("shape") or "").startswith("stencil("):
             continue
         if g[2] >= 14 and g[3] >= 14:
             shapes.append((c.get("id"), g))
@@ -4487,6 +4870,285 @@ def main():
 
 if __name__ == "__main__":
     main()
+'''
+
+# ================================================================================================
+FILES['scripts/pictograms.py'] = r'''#!/usr/bin/env python3
+"""
+pictograms.py - one set of line pictograms for figures, posters, videos and plots.
+
+    python pictograms.py                        # names by theme
+    python pictograms.py search water joint     # find by name or tag
+    python pictograms.py sheet out.svg [name ...]    # look at them (SVG; open in a browser or draw.io)
+
+assets/pictograms.json holds {name: {"d": [paths], "tags": [...]}} on a 24 x 24 grid, drawn with round 2-unit
+strokes. Every path uses absolute M, L, C and Z only, so any renderer can read it in a few lines:
+
+    draw.io     d.pictogram("bridge", cx, cy, 48)        native stencil: colour, width, size stay editable
+    SVG / HTML  svg("bridge", size=48, color="#19355d")
+    points      polylines("bridge")                      [(points, closed)], e.g. for matplotlib
+
+Standard library only. Most shapes are Lucide icons (ISC, see assets/PICTOGRAMS_LICENSE.txt).
+"""
+import base64
+import json
+import math
+import os
+import re
+import sys
+import urllib.parse
+import zlib
+
+GRID = 24
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_CACHE = {}
+
+
+def load(extra=None):
+    """All pictograms. extra: a JSON file of your own, same format (any SVG path syntax is accepted)."""
+    if "all" not in _CACHE:
+        for p in (os.path.join(_HERE, "..", "assets", "pictograms.json"), os.path.join(_HERE, "pictograms.json")):
+            if os.path.exists(p):
+                with open(p, encoding="utf-8") as f:
+                    _CACHE["all"] = json.load(f)
+                break
+        else:
+            raise FileNotFoundError("assets/pictograms.json")
+    if extra:
+        with open(extra, encoding="utf-8") as f:
+            for k, v in json.load(f).items():
+                _CACHE["all"][k] = dict(d=[normalize(p) for p in v["d"]], tags=v.get("tags", []))
+    return _CACHE["all"]
+
+
+def get(name):
+    allp = load()
+    if name not in allp:
+        near = search(*re.split(r"[-_ ]+", name))[:8]
+        raise KeyError(f"no pictogram '{name}'" + (f"; close: {', '.join(near)}" if near else "; see: pictograms.py search WORD"))
+    return allp[name]
+
+
+def search(*words):
+    """Names that match any word, best first."""
+    out = []
+    for n, p in load().items():
+        s = 0
+        for w in (w.lower() for w in words if w):
+            s += 4 * (w == n) + 2 * (w in n.split("-")) + (w in n) + 2 * (w in p["tags"]) + any(w in t for t in p["tags"])
+        if s:
+            out.append((-s, n))
+    return [n for _, n in sorted(out)]
+
+
+# ------------------------------------------------------------------ paths
+def _arc(x0, y0, rx, ry, phi, large, sweep, x, y):
+    """SVG arc -> list of cubic segments (x1, y1, x2, y2, x, y)."""
+    if rx == 0 or ry == 0 or (x0 == x and y0 == y):
+        return [(x0, y0, x, y, x, y)]
+    rx, ry, ph = abs(rx), abs(ry), math.radians(phi)
+    c, s = math.cos(ph), math.sin(ph)
+    dx, dy = (x0 - x) / 2, (y0 - y) / 2
+    xp, yp = c * dx + s * dy, -s * dx + c * dy
+    lam = (xp / rx) ** 2 + (yp / ry) ** 2
+    if lam > 1:
+        rx, ry = rx * math.sqrt(lam), ry * math.sqrt(lam)
+    num = max(0.0, rx * rx * ry * ry - rx * rx * yp * yp - ry * ry * xp * xp)
+    k = math.sqrt(num / (rx * rx * yp * yp + ry * ry * xp * xp)) * (-1 if large == sweep else 1)
+    cxp, cyp = k * rx * yp / ry, -k * ry * xp / rx
+    cx, cy = c * cxp - s * cyp + (x0 + x) / 2, s * cxp + c * cyp + (y0 + y) / 2
+    a0 = math.atan2((yp - cyp) / ry, (xp - cxp) / rx)
+    da = math.atan2((-yp - cyp) / ry, (-xp - cxp) / rx) - a0
+    if sweep and da < 0:
+        da += math.tau
+    if not sweep and da > 0:
+        da -= math.tau
+    n = max(1, math.ceil(abs(da) / (math.pi / 2) - 1e-9))
+    h, t, out = da / n, 4 / 3 * math.tan(da / n / 4), []
+
+    def P(a, b):
+        return cx + rx * a * c - ry * b * s, cy + rx * a * s + ry * b * c
+    for i in range(n):
+        a, b = a0 + i * h, a0 + (i + 1) * h
+        out.append((*P(math.cos(a) - t * math.sin(a), math.sin(a) + t * math.cos(a)),
+                    *P(math.cos(b) + t * math.sin(b), math.sin(b) - t * math.cos(b)), *P(math.cos(b), math.sin(b))))
+    return out
+
+
+def segments(d):
+    """Any SVG path -> absolute [('M', x, y) | ('L', x, y) | ('C', x1, y1, x2, y2, x, y) | ('Z',)]."""
+    num = re.compile(r"[\s,]*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)")
+    flag = re.compile(r"[\s,]*([01])")
+    out, i, x, y, sx, sy, cmd, last = [], 0, 0.0, 0.0, 0.0, 0.0, None, None
+
+    def take(kind):
+        nonlocal i
+        vals = []
+        for k in kind:
+            m = (flag if k == "f" else num).match(d, i)
+            if not m:
+                raise ValueError(f"bad path at {i}: {d[i:i + 20]!r}")
+            vals.append(float(m.group(1))); i = m.end()
+        return vals
+    while True:
+        m = re.compile(r"[\s,]*([A-Za-z])").match(d, i)
+        if m:
+            cmd = m.group(1); i = m.end()
+        elif not num.match(d, i):
+            break
+        C, ox, oy = cmd.upper(), (x if cmd.islower() else 0), (y if cmd.islower() else 0)
+        if C == "Z":
+            out.append(("Z",)); x, y = sx, sy; last = None
+            continue
+        if C == "M":
+            a, b = take("nn"); x, y = ox + a, oy + b; sx, sy = x, y; out.append(("M", x, y)); cmd = "l" if cmd == "m" else "L"
+        elif C == "L":
+            a, b = take("nn"); x, y = ox + a, oy + b; out.append(("L", x, y))
+        elif C == "H":
+            x = ox + take("n")[0]; out.append(("L", x, y))
+        elif C == "V":
+            y = oy + take("n")[0]; out.append(("L", x, y))
+        elif C in "CS":
+            if C == "C":
+                v = take("nnnnnn"); x1, y1 = ox + v[0], oy + v[1]; v = v[2:]
+            else:
+                v = take("nnnn"); x1, y1 = (2 * x - last[1], 2 * y - last[2]) if last and last[0] == "C" else (x, y)
+            x2, y2, x, y = ox + v[0], oy + v[1], ox + v[2], oy + v[3]
+            out.append(("C", x1, y1, x2, y2, x, y)); last = ("C", x2, y2)
+            continue
+        elif C in "QT":
+            if C == "Q":
+                v = take("nn"); qx, qy = ox + v[0], oy + v[1]
+            else:
+                qx, qy = (2 * x - last[1], 2 * y - last[2]) if last and last[0] == "Q" else (x, y)
+            v = take("nn"); x3, y3 = ox + v[0], oy + v[1]
+            out.append(("C", x + 2 / 3 * (qx - x), y + 2 / 3 * (qy - y), x3 + 2 / 3 * (qx - x3), y3 + 2 / 3 * (qy - y3), x3, y3))
+            x, y = x3, y3; last = ("Q", qx, qy)
+            continue
+        elif C == "A":
+            rx, ry, ph, lf, sf, a, b = take("nnnffnn")
+            for s in _arc(x, y, rx, ry, ph, lf, sf, ox + a, oy + b):
+                out.append(("C", *s))
+            x, y = ox + a, oy + b
+        else:
+            raise ValueError(f"unknown path command {cmd!r}")
+        last = None
+    return out
+
+
+def normalize(d, digits=2):
+    def f(v):
+        s = f"{v:.{digits}f}".rstrip("0").rstrip(".")
+        return "0" if s in ("-0", "") else s
+    return "".join(s[0] + " ".join(f(v) for v in s[1:]) for s in segments(d))
+
+
+def polylines(name, n=8):
+    """[(points, closed)] on the 24-grid; curves cut into n pieces."""
+    out = []
+    for d in get(name)["d"]:
+        cur = []
+        for s in segments(d):
+            if s[0] == "M":
+                if len(cur) > 1:
+                    out.append((cur, False))
+                cur = [s[1:]]
+            elif s[0] == "L":
+                cur.append(s[1:])
+            elif s[0] == "C":
+                p, (x1, y1, x2, y2, x3, y3) = cur[-1], s[1:]
+                for k in range(1, n + 1):
+                    t = k / n; u = 1 - t
+                    cur.append(tuple(u ** 3 * a + 3 * u * u * t * b + 3 * u * t * t * c + t ** 3 * e
+                                     for a, b, c, e in ((p[0], x1, x2, x3), (p[1], y1, y2, y3))))
+            else:
+                if cur:
+                    out.append((cur, True)); cur = [cur[0]]
+        if len(cur) > 1:
+            out.append((cur, False))
+    return out
+
+
+# ------------------------------------------------------------------ outputs
+def svg_paths(name):
+    return "".join(f'<path d="{p}"/>' for p in get(name)["d"])
+
+
+def svg(name, size=24, color="currentColor", width=2, fill="none"):
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="{fill}" '
+            f'stroke="{color}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round">{svg_paths(name)}</svg>')
+
+
+def stencil(name, paths=None, w=24, h=24):
+    """draw.io style value 'stencil(...)' - a native vector shape. paths: your own SVG paths on a w x h grid (then name is only a label)."""
+    out = []
+    for d in paths or get(name)["d"]:
+        out.append("<path>")
+        for s in segments(d):
+            v = [f"{a:.2f}" for a in s[1:]]
+            out.append({"M": '<move x="{0}" y="{1}"/>', "L": '<line x="{0}" y="{1}"/>', "Z": "<close/>",
+                        "C": '<curve x1="{0}" y1="{1}" x2="{2}" y2="{3}" x3="{4}" y3="{5}"/>'}[s[0]].format(*v))
+        out.append("</path><fillstroke/>")
+    xml = ('<shape name="%s" w="%g" h="%g" aspect="%s" strokewidth="inherit"><foreground><linejoin join="round"/>'
+           '<linecap cap="round"/>%s</foreground></shape>' % (name, w, h, "variable" if paths else "fixed", "".join(out)))
+    z = zlib.compressobj(9, zlib.DEFLATED, -15)
+    raw = z.compress(urllib.parse.quote(xml, safe="~()*!.'").encode()) + z.flush()
+    return "stencil(" + base64.b64encode(raw).decode() + ")"
+
+
+def read_stencil(value):
+    """'stencil(...)' -> [(segments)] per path, plus (w, h). Used by the previewer; reads any simple stencil."""
+    import xml.etree.ElementTree as ET
+    raw = zlib.decompress(base64.b64decode(value[len("stencil("):-1]), -15).decode()
+    root = ET.fromstring(urllib.parse.unquote(raw))
+    paths = []
+    for p in root.iter("path"):
+        seg = []
+        for e in p:
+            g = lambda *k: tuple(float(e.get(a)) for a in k)
+            if e.tag == "move": seg.append(("M", *g("x", "y")))
+            elif e.tag == "line": seg.append(("L", *g("x", "y")))
+            elif e.tag == "curve": seg.append(("C", *g("x1", "y1", "x2", "y2", "x3", "y3")))
+            elif e.tag == "quad":
+                (x1, y1, x2, y2), (x0, y0) = g("x1", "y1", "x2", "y2"), seg[-1][-2:]
+                seg.append(("C", x0 + 2 / 3 * (x1 - x0), y0 + 2 / 3 * (y1 - y0), x2 + 2 / 3 * (x1 - x2), y2 + 2 / 3 * (y1 - y2), x2, y2))
+            elif e.tag == "close": seg.append(("Z",))
+        paths.append(seg)
+    return paths, (float(root.get("w", 100)), float(root.get("h", 100)))
+
+
+def sheet(out, names=None, cols=14, color="#19355d"):
+    names = names or sorted(load())
+    cw, ch = 104, 92
+    rows = -(-len(names) // cols)
+    s = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{cols * cw}" height="{rows * ch}" font-family="Helvetica,Arial" '
+         f'font-size="11" text-anchor="middle"><rect width="100%" height="100%" fill="#fff"/>']
+    for i, n in enumerate(names):
+        x, y = i % cols * cw, i // cols * ch
+        s.append(f'<g transform="translate({x + cw / 2 - 21},{y + 12}) scale(1.75)" fill="none" stroke="{color}" '
+                 f'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{svg_paths(n)}</g>'
+                 f'<text x="{x + cw / 2}" y="{y + 72}" fill="#444">{n}</text>')
+    with open(out, "w", encoding="utf-8") as f:
+        f.write("".join(s) + "</svg>")
+    return out
+
+
+def main(argv):
+    if argv and argv[0] in ("-h", "--help"):
+        print(__doc__); return 0
+    if argv and argv[0] == "search":
+        for n in search(*argv[1:]):
+            print(f"{n:22s} {', '.join(load()[n]['tags'][:6])}")
+        return 0
+    if argv and argv[0] == "sheet":
+        if len(argv) < 2:
+            print("sheet needs an output file", file=sys.stderr); return 2
+        print("wrote", sheet(argv[1], argv[2:] or None)); return 0
+    print(f"{len(load())} pictograms:\n" + " ".join(sorted(load()))); return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
 '''
 
 # ================================================================================================
@@ -5025,6 +5687,21 @@ class Renderer:
         if kind == "parallelogram":
             s = w * fnum(kv, "size", 0.2)
             return [(x + s, y), (x + w, y), (x + w - s, y + h), (x, y + h)]
+        if kind == "step":        # chevron
+            s = w * fnum(kv, "size", 0.2)
+            return [(x, y), (x + w - s, y), (x + w, y + h / 2), (x + w - s, y + h), (x, y + h), (x + s, y + h / 2)]
+        if kind == "note":        # folded corner
+            s = min(fnum(kv, "size", 30) * self.k, w / 2, h / 2)
+            return [(x, y), (x + w - s, y), (x + w, y + s), (x + w, y + h), (x, y + h)]
+        if kind == "callout":     # box with a tail at the bottom
+            sz = fnum(kv, "size", 30) * self.k; pos = fnum(kv, "position", 0.5); pos2 = fnum(kv, "position2", 0.5)
+            base = fnum(kv, "base", 20) * self.k; bh = h - sz
+            return [(x, y), (x + w, y), (x + w, y + bh), (x + w * pos + base, y + bh), (x + w * pos2, y + h),
+                    (x + w * pos, y + bh), (x, y + bh)]
+        if kind == "document":    # wavy bottom edge
+            a = h * fnum(kv, "size", 0.3) / 2
+            pts = [(x + w, y + h - a)] + [(x + w - w * t / 24, y + h - a + a * math.sin(math.pi * 2 * t / 24)) for t in range(25)]
+            return [(x, y), (x + w, y)] + pts
         if kind == "trapezoid":
             s = w * fnum(kv, "size", 0.2)
             return [(x + s, y), (x + w - s, y), (x + w, y + h), (x, y + h)]
@@ -5049,6 +5726,19 @@ class Renderer:
         dashed = kv.get("dashed") == "1"
         if shape == "image":
             self.draw_image(kv, X, Y, Wd, Ht)
+        elif shape.startswith("stencil("):
+            self.draw_stencil(shape, X, Y, Wd, Ht, fill, stroke, sw)
+        elif shape in ("cylinder3", "cylinder"):   # body + bottom arc + top ellipse
+            e = min(fnum(kv, "size", 15) * self.k * 2, Ht / 2)
+            if fill:
+                self.draw.rectangle([X, Y + e / 2, X + Wd, Y + Ht - e / 2], fill=fill)
+                self.draw.ellipse([X, Y + Ht - e, X + Wd, Y + Ht], fill=fill)
+                self.draw.ellipse([X, Y, X + Wd, Y + e], fill=fill)
+            if stroke:
+                self.draw.line([(X, Y + e / 2), (X, Y + Ht - e / 2)], fill=stroke, width=sw)
+                self.draw.line([(X + Wd, Y + e / 2), (X + Wd, Y + Ht - e / 2)], fill=stroke, width=sw)
+                self.draw.arc([X, Y + Ht - e, X + Wd, Y + Ht], 0, 180, fill=stroke, width=sw)
+                self.draw.ellipse([X, Y, X + Wd, Y + e], outline=stroke, width=sw)
         elif shape in ("ellipse", "doubleEllipse") or "ellipse" in tokens:
             self.draw.ellipse([X, Y, X + Wd, Y + Ht], fill=fill, outline=None)
             if stroke and dashed:
@@ -5056,7 +5746,8 @@ class Renderer:
                 self.polyline(ring, stroke, sw, True, kv.get("dashPattern", "3 3"))
             elif stroke:
                 self.draw.ellipse([X, Y, X + Wd, Y + Ht], outline=stroke, width=sw)
-        elif shape in ("star", "triangle", "rhombus", "hexagon", "parallelogram", "trapezoid") or \
+        elif shape in ("star", "triangle", "rhombus", "hexagon", "parallelogram", "trapezoid", "step", "note",
+                       "callout", "document") or \
                 self.shape_poly(shape, X, Y, Wd, Ht, kv):
             pts = self.shape_poly(shape, X, Y, Wd, Ht, kv) or [(X, Y), (X + Wd, Y), (X + Wd, Y + Ht), (X, Y + Ht)]
             self.draw.polygon(pts, fill=fill)
@@ -5097,6 +5788,29 @@ class Renderer:
                 else:
                     self.draw.rounded_rectangle(box, radius=r, outline=stroke, width=sw)
         self.draw_label(c.get("value") or "", kv, tokens, X, Y, Wd, Ht)
+
+    def draw_stencil(self, value, X, Y, Wd, Ht, fill, stroke, sw):
+        """Inline draw.io stencils (paths of move/line/curve/quad/close), e.g. pictograms."""
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            from pictograms import read_stencil
+            paths, (gw, gh) = read_stencil(value)
+        except Exception:                       # noqa: BLE001 - unknown stencil: draw its box
+            self.draw.rectangle([X, Y, X + Wd, Y + Ht], outline=stroke, width=sw); return
+        T = lambda x, y: (X + x * Wd / gw, Y + y * Ht / gh)
+        for seg in paths:
+            d = "".join(s[0] + " ".join(f"{v:.4f}" for v in s[1:]) for s in seg)
+            for pts, closed in parse_path(d):
+                pts = [T(*p) for p in pts]
+                if len(pts) < 2:
+                    continue
+                if fill and closed:
+                    self.draw.polygon(pts, fill=fill)
+                if stroke:
+                    self.draw.line(pts + (pts[:2] if closed else []), fill=stroke, width=max(1, sw), joint="curve")
+                    if sw > 2 and not closed:   # round caps
+                        for px, py in (pts[0], pts[-1]):
+                            self.draw.ellipse([px - sw / 2, py - sw / 2, px + sw / 2, py + sw / 2], fill=stroke)
 
     # ---- images (raster + the SVG subset drawio_kit emits)
     def draw_image(self, kv, X, Y, Wd, Ht):
@@ -5207,7 +5921,8 @@ class Renderer:
                 cur, cur_w = [], 0.0
                 words = []
                 for sg in line:
-                    for tok in re.split(r"(\s+)", sg["text"]):
+                    # keep inline math atomic: "\(Q_{a}\geq 0.65\)" must not split at its spaces
+                    for tok in re.split(r"(\\\(.+?\\\)|\s+)", sg["text"]):
                         if tok:
                             words.append(dict(sg, text=tok))
                 for wd in words:
@@ -5570,6 +6285,113 @@ if __name__ == "__main__":
 '''
 
 # ================================================================================================
+FILES['scripts/repair_drawio.py'] = r'''#!/usr/bin/env python3
+"""
+repair_drawio.py — fix .drawio files that draw.io (or any XML parser) refuses, and flag labels
+whose content was silently eaten by HTML.
+
+    python repair_drawio.py FIG.drawio                 # report only
+    python repair_drawio.py FIG.drawio -o FIXED.drawio  # write a repaired copy (never in place)
+    python repair_drawio.py *.drawio --check            # exit 1 if any file needs repair
+
+Repairs (seen in generated figures):
+  * LaTeX escapes turned into control characters when the XML was written from a non-raw string:
+    \\f(rac) -> form feed, \\b(ar) -> backspace, \\t(ext|au|imes|heta|ilde|op|o) -> TAB,
+    \\v(ec) -> vertical tab, \\a(lpha) -> bell. Restored to the backslash command.
+  * \\" inside attribute values (x=\\"160\\") -> plain quotes.
+  * invalid style tokens: dashPattern=dash / dashed=true -> dashed=1.
+Warnings (not auto-fixed — check the label against the source):
+  * label text containing a bare "<" followed by a letter/digit/"{" (e.g. w_{<t}, "< 0.70" written
+    unescaped): draw.io's HTML renderer drops everything after it.
+"""
+from __future__ import annotations
+
+import argparse
+import html
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+LATEX_WORDS = r"(?:ext|extbf|extit|au|imes|heta|ilde|op|o\b|riangle|frac|herefore|ext{)"
+CTRL = [("\x0c", "\\f", "form feed (\\f, e.g. \\frac)"), ("\x08", "\\b", "backspace (\\b, e.g. \\bar)"),
+        ("\x0b", "\\v", "vertical tab (\\v, e.g. \\vec)"), ("\x07", "\\a", "bell (\\a, e.g. \\alpha)")]
+
+
+def repair_text(t):
+    fixes = []
+    for ch, rep, what in CTRL:
+        n = t.count(ch)
+        if n:
+            t = t.replace(ch, rep); fixes.append(f"{n} x {what}")
+    t2, n = re.subn(r"\t(?=" + LATEX_WORDS + ")", r"\\t", t)
+    if n:
+        t = t2; fixes.append(f"{n} x TAB inside LaTeX (\\t, e.g. \\text, \\tau)")
+    t2, n = re.subn(r'\\"', '"', t)
+    if n:
+        t = t2; fixes.append(f'{n} x escaped quote \\"')
+    t2, n = re.subn(r"dashPattern=dash(?=[;\"])", "dashed=1", t)
+    t2, n2 = re.subn(r"dashed=true(?=[;\"])", "dashed=1", t2)
+    if n + n2:
+        t = t2; fixes.append(f"{n + n2} x invalid dash style token")
+    return t, fixes
+
+
+def eaten_labels(t):
+    """Labels whose decoded HTML contains '<' that is not a tag -> text after it is lost in draw.io."""
+    out = []
+    try:
+        root = ET.fromstring(t)
+    except ET.ParseError:
+        return out
+    for c in root.iter("mxCell"):
+        v = c.get("value") or ""
+        if not v or "html=1" not in (c.get("style") or ""):
+            continue
+        for m in re.finditer(r"<(?!/?(?:b|i|u|br|span|div|font|sub|sup|p|strong|em|hr|ul|li|ol|table|tbody|thead|tr|td|th|pre|code|img|a|small|h[1-6])\b)([^>]{0,25})", v):
+            out.append((c.get("id"), html.unescape(re.sub(r"<[^>]+>", " ", v))[:70], m.group(0)[:20]))
+            break
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("files", nargs="+")
+    ap.add_argument("-o", "--out", help="output path (single input only)")
+    ap.add_argument("--check", action="store_true", help="exit 1 if any file needs repair")
+    a = ap.parse_args()
+    bad = 0
+    for f in a.files:
+        raw = open(f, encoding="utf-8", errors="replace").read()
+        fixed, fixes = repair_text(raw)
+        try:
+            ET.fromstring(fixed); ok = True
+        except ET.ParseError as e:
+            ok = False; err = str(e)
+        print(f"== {f}")
+        if fixes:
+            bad += 1
+            for x in fixes:
+                print("  fixed:", x)
+        if not ok:
+            bad += 1; print("  STILL INVALID XML:", err)
+        for cid, txt, frag in eaten_labels(fixed):
+            print(f"  warn: label {cid} has a bare '<' ({frag!r}) -> draw.io drops the rest: {txt!r}")
+        if not fixes and ok:
+            print("  ok")
+        if a.out and fixes:
+            if len(a.files) > 1:
+                sys.exit("-o needs a single input file")
+            with open(a.out, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(fixed)
+            print("  wrote", a.out)
+    return 1 if (a.check and bad) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+# ================================================================================================
 FILES['scripts/report.py'] = r'''#!/usr/bin/env python3
 """
 report.py — final before/after report and exports for an enhanced figure.
@@ -5908,7 +6730,11 @@ def main():
         from drawio_kit import Theme
         yaml.safe_dump(Theme.load(theme_src).to_dict(), open(theme_dst, "w", encoding="utf-8"), sort_keys=False, allow_unicode=True)
 
-    doc = Doc.load(fig)
+    try:
+        doc = Doc.load(fig)
+    except Exception as e:   # typically control chars from un-raw LaTeX strings (\frac -> form feed)
+        sys.exit(f"cannot parse {fig}: {e}\n  run:  python drawio_toolkit.py repair_drawio "
+                 f"\"{fig}\" -o \"<fixed>.drawio\"   then start_enhance on the repaired copy")
     inv = inventory(doc)
     inferred, caption = [], ""
     build_path = art.get("build") if art and os.path.exists(art.get("build", "")) else ""
@@ -6015,6 +6841,55 @@ def main():
 
 if __name__ == "__main__":
     main()
+'''
+
+# ================================================================================================
+FILES['assets/PICTOGRAMS_LICENSE.txt'] = r'''pictograms.json holds a selection of Lucide icons (lucide-static 1.98.0, shapes rewritten as paths) under the
+license below, plus pictograms drawn for tidyfigs (tagged "own"), MIT like the rest of the project.
+
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 '''
 
 # ================================================================================================
@@ -6146,6 +7021,304 @@ VARIANTS = [
     dict(key="v2", name="__FAMILY2__", size=(1100, 500), build=v2, about="", caption=""),
     dict(key="v3", name="__FAMILY3__", size=(1100, 500), build=v3, about="", caption=""),
 ]
+'''
+
+# ================================================================================================
+FILES['assets/pictograms.json'] = r'''{
+"a-large-small":{"d":["M15 16L17.54 8.67C17.68 8.26 18.07 7.99 18.5 7.99C18.93 7.99 19.32 8.26 19.46 8.67L22 16","M15.7 14L21.3 14","M2 16L6.04 6.31C6.12 6.12 6.3 6 6.5 6C6.7 6 6.88 6.12 6.96 6.31L11 16","M3.3 13L9.7 13"],"tags":["alphabet","character","text","font","typography","letter","font size","formatting"]},
+"activity":{"d":["M22 12L19.52 12C18.62 12 17.83 12.6 17.59 13.46L15.24 21.82C15.21 21.93 15.11 22 15 22C14.89 22 14.79 21.93 14.76 21.82L9.24 2.18C9.21 2.07 9.11 2 9 2C8.89 2 8.79 2.07 8.76 2.18L6.41 10.54C6.17 11.4 5.38 12 4.49 12L2 12"],"tags":["pulse","action","motion","movement","exercise","fitness","healthcare","heart rate monitor"]},
+"anchor":{"d":["M12 6L12 22","M19 13L21 12C21 16.97 16.97 21 12 21C7.03 21 3 16.97 3 12L5 13","M9 11L15 11","M10 4C10 5.1 10.9 6 12 6C13.1 6 14 5.1 14 4C14 2.9 13.1 2 12 2C10.9 2 10 2.9 10 4Z"],"tags":["ship"]},
+"angle":{"d":["M3 20L21 20","M3 20L17 5","M10 20C10.11 18.02 9.42 16.08 8.1 14.6"],"tags":["cosine","similarity","degrees","own"]},
+"apple":{"d":["M12 6.53L12 3C12 2.45 12.45 2 13 2","M18.24 21C20.68 18.24 22.02 14.68 22 11C22 8.63 20.61 6.49 18.45 5.52C16.29 4.56 13.76 4.95 12 6.53C10.24 4.95 7.71 4.56 5.55 5.52C3.39 6.49 2 8.63 2 11C1.99 14.68 3.33 18.24 5.76 21C6.68 22.03 8.19 22.3 9.41 21.65C11.03 20.78 12.97 20.78 14.59 21.65C15.81 22.3 17.32 22.03 18.24 21"],"tags":["fruit","food","healthy","snack","nutrition","fresh","produce","grocery"]},
+"archive":{"d":["M3 3L21 3C21.55 3 22 3.45 22 4L22 7C22 7.55 21.55 8 21 8L3 8C2.45 8 2 7.55 2 7L2 4C2 3.45 2.45 3 3 3Z","M4 8L4 19C4 20.1 4.9 21 6 21L18 21C19.1 21 20 20.1 20 19L20 8","M10 12L14 12"],"tags":["index","backup","box","storage","records"]},
+"arrow-down":{"d":["M12 5L12 19","M19 12L12 19L5 12"],"tags":["direction","movement","vertical","downward","downwards","south","descend","page down"]},
+"arrow-left":{"d":["M12 19L5 12L12 5","M19 12L5 12"],"tags":["direction","movement","horizontal","leftward","leftwards","west","navigation","preceding"]},
+"arrow-left-right":{"d":["M8 3L4 7L8 11","M4 7L20 7","M16 21L20 17L16 13","M20 17L4 17"],"tags":["direction","movement","horizontal","leftward","leftwards","west","rightward","rightwards"]},
+"arrow-right":{"d":["M5 12L19 12","M12 5L19 12L12 19"],"tags":["direction","movement","horizontal","rightward","rightwards","east","navigation","following"]},
+"arrow-up":{"d":["M5 12L12 5L19 12","M12 19L12 5"],"tags":["direction","movement","vertical","upward","upwards","north","ascend","page up"]},
+"arrow-up-down":{"d":["M21 16L17 20L13 16","M17 20L17 4","M3 8L7 4L11 8","M7 4L7 20"],"tags":["direction","movement","vertical","upward","upwards","north","ascend","page up"]},
+"atom":{"d":["M11 12C11 12.55 11.45 13 12 13C12.55 13 13 12.55 13 12C13 11.45 12.55 11 12 11C11.45 11 11 11.45 11 12Z","M20.2 20.2C22.24 18.17 20.22 12.84 15.7 8.3C11.16 3.78 5.83 1.76 3.8 3.8C1.76 5.83 3.78 11.16 8.3 15.7C12.84 20.22 18.17 22.24 20.2 20.2","M15.7 15.7C20.22 11.16 22.24 5.83 20.2 3.8C18.17 1.76 12.84 3.78 8.3 8.3C3.78 12.84 1.76 18.17 3.8 20.2C5.83 22.24 11.16 20.22 15.7 15.7"],"tags":["atomic","nuclear","physics","particle","element","molecule","electricity","energy"]},
+"award":{"d":["M15.48 12.89L16.99 21.42C17.03 21.62 16.93 21.83 16.75 21.93C16.57 22.04 16.34 22.02 16.18 21.89L12.6 19.2C12.25 18.93 11.76 18.93 11.41 19.2L7.82 21.88C7.66 22.02 7.43 22.04 7.25 21.93C7.07 21.83 6.97 21.62 7.01 21.42L8.52 12.89","M6 8C6 11.31 8.69 14 12 14C15.31 14 18 11.31 18 8C18 4.69 15.31 2 12 2C8.69 2 6 4.69 6 8Z"],"tags":["achievement","badge","rosette","prize","winner","skill","skills","expertise"]},
+"baby":{"d":["M10 16C10.5 16.3 11.2 16.5 12 16.5C12.8 16.5 13.5 16.3 14 16","M15 12L15.01 12","M19.38 6.81C20.08 7.83 20.56 8.99 20.8 10.2C21.49 10.53 21.93 11.23 21.93 12C21.93 12.77 21.49 13.47 20.8 13.8C19.91 17.95 16.24 20.91 12 20.91C7.76 20.91 4.09 17.95 3.2 13.8C2.51 13.47 2.07 12.77 2.07 12C2.07 11.23 2.51 10.53 3.2 10.2C4.05 6.02 7.73 3.01 12 3C14 3 15.5 4.1 15.5 5.5C15.5 6.9 14.6 8 13.5 8C12.7 8 12 7.6 12 7","M9 12L9.01 12"],"tags":["child","childproof","children"]},
+"ban":{"d":["M2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2C6.48 2 2 6.48 2 12Z","M4.93 4.93L19.07 19.07"],"tags":["cancel","no","stop","forbidden","prohibited","error","incorrect","mistake"]},
+"bandage":{"d":["M10 10.01L10.01 10.01","M10 14.01L10.01 14.01","M14 10.01L14.01 10.01","M14 14.01L14.01 14.01","M18 6L18 18","M6 6L6 18","M4 6L20 6C21.1 6 22 6.9 22 8L22 16C22 17.1 21.1 18 20 18L4 18C2.9 18 2 17.1 2 16L2 8C2 6.9 2.9 6 4 6Z"],"tags":["plaster","band-aid","first aid","medical","health","wound","injury","care"]},
+"banknote":{"d":["M4 6L20 6C21.1 6 22 6.9 22 8L22 16C22 17.1 21.1 18 20 18L4 18C2.9 18 2 17.1 2 16L2 8C2 6.9 2.9 6 4 6Z","M10 12C10 13.1 10.9 14 12 14C13.1 14 14 13.1 14 12C14 10.9 13.1 10 12 10C10.9 10 10 10.9 10 12Z","M6 12L6.01 12M18 12L18.01 12"],"tags":["currency","money","payment","bill","cash","funds","transaction","finance"]},
+"battery":{"d":["M22 14L22 10","M4 6L16 6C17.1 6 18 6.9 18 8L18 16C18 17.1 17.1 18 16 18L4 18C2.9 18 2 17.1 2 16L2 8C2 6.9 2.9 6 4 6Z"],"tags":["power","electricity","energy","accumulator","charge"]},
+"beam":{"d":["M2 8L22 8L22 12L2 12Z","M5 12L2.5 17L7.5 17Z","M19 12C17.62 12 16.5 13.12 16.51 14.5C16.51 15.88 17.63 17 19.01 17C20.38 17 21.5 15.88 21.5 14.5C21.51 13.12 20.39 12 19.01 12","M12 2L12 6","M10.3 4.4L12 6L13.7 4.4"],"tags":["girder","simply supported","load","structure","own"]},
+"bell":{"d":["M10.27 21C10.63 21.62 11.29 22 12 22C12.71 22 13.37 21.62 13.73 21","M3.26 15.33C3 15.62 2.93 16.04 3.09 16.4C3.25 16.77 3.6 17 4 17L20 17C20.4 17 20.75 16.77 20.91 16.4C21.08 16.04 21.01 15.62 20.74 15.33C19.41 13.96 18 12.5 18 8C18 4.69 15.31 2 12 2C8.69 2 6 4.69 6 8C6 12.5 4.59 13.96 3.26 15.33"],"tags":["alarm","notification","sound","reminder"]},
+"bike":{"d":["M12 17.5L12 14.83C12 14.3 11.79 13.79 11.41 13.41L9.41 11.41C9.31 11.31 9.25 11.16 9.26 11.02C9.27 10.87 9.34 10.74 9.46 10.65L12.58 8.32C12.69 8.23 12.83 8.2 12.96 8.22C13.1 8.25 13.22 8.33 13.29 8.44L14.41 10.11C14.78 10.67 15.4 11 16.07 11L17 11","M15 5C15 5.55 15.45 6 16 6C16.55 6 17 5.55 17 5C17 4.45 16.55 4 16 4C15.45 4 15 4.45 15 5Z","M15 17.5C15 19.43 16.57 21 18.5 21C20.43 21 22 19.43 22 17.5C22 15.57 20.43 14 18.5 14C16.57 14 15 15.57 15 17.5Z","M2 17.5C2 19.43 3.57 21 5.5 21C7.43 21 9 19.43 9 17.5C9 15.57 7.43 14 5.5 14C3.57 14 2 15.57 2 17.5Z"],"tags":["people","human","body","stick figure","bicycle","bike","cyclist","ride"]},
+"binary":{"d":["M16 14L16 14C17.1 14 18 14.9 18 16L18 18C18 19.1 17.1 20 16 20L16 20C14.9 20 14 19.1 14 18L14 16C14 14.9 14.9 14 16 14Z","M8 4L8 4C9.1 4 10 4.9 10 6L10 8C10 9.1 9.1 10 8 10L8 10C6.9 10 6 9.1 6 8L6 6C6 4.9 6.9 4 8 4Z","M6 20L10 20","M14 10L18 10","M6 14L8 14L8 20","M14 4L16 4L16 10"],"tags":["digit","number","numeral","numeric","numerical","code","digits","computer"]},
+"bird":{"d":["M16 7L16.01 7","M3.4 18L12 18C16.42 18 20 14.42 20 10L20 7C20 5.25 18.87 3.7 17.21 3.18C15.54 2.65 13.72 3.27 12.72 4.7L2 20","M20 7L22 7.5L20 8","M10 18L10 21","M14 17.75L14 21","M7 18C9.53 18 11.78 16.42 12.64 14.04C13.5 11.67 12.78 9.01 10.84 7.39"],"tags":["peace","freedom","wing","avian","tweet"]},
+"blocks":{"d":["M10 22L10 7C10 6.45 9.55 6 9 6L4 6C2.9 6 2 6.9 2 8L2 20C2 21.1 2.9 22 4 22L16 22C17.1 22 18 21.1 18 20L18 15C18 14.45 17.55 14 17 14L2 14","M15 2L21 2C21.55 2 22 2.45 22 3L22 9C22 9.55 21.55 10 21 10L15 10C14.45 10 14 9.55 14 9L14 3C14 2.45 14.45 2 15 2Z"],"tags":["addon","plugin","integration","extension","package","build","stack","toys"]},
+"book":{"d":["M4 19.5L4 4.5C4 3.12 5.12 2 6.5 2L19 2C19.55 2 20 2.45 20 3L20 21C20 21.55 19.55 22 19 22L6.5 22C5.12 22 4 20.88 4 19.5C4 18.12 5.12 17 6.5 17L20 17"],"tags":["reading","paperback","booklet","magazine","leaflet","pamphlet","tome","library"]},
+"book-open":{"d":["M12 5L12 21","M20 19C21.11 19 22 18.1 22 17L22 5C22 3.9 21.11 3 20 3L16 3C14.43 3 12.94 3.74 12 5C11.06 3.74 9.57 3 8 3L4 3C2.9 3 2 3.9 2 5L2 17C2 18.1 2.89 19 4 19L8 19C9.57 19 11.06 19.74 12 21C12.94 19.74 14.43 19 16 19Z"],"tags":["reading","paperback","booklet","magazine","leaflet","pamphlet","tome","library"]},
+"bookmark":{"d":["M17 3C18.1 3 19 3.9 19 5L19 20C19 20.36 18.81 20.69 18.5 20.86C18.19 21.04 17.81 21.04 17.5 20.87L12.99 18.29C12.38 17.94 11.62 17.94 11.01 18.29L6.5 20.87C6.19 21.04 5.81 21.04 5.5 20.86C5.19 20.69 5 20.36 5 20L5 5C5 3.9 5.9 3 7 3Z"],"tags":["save","favorite","favourite","mark","label","attachment","file","stick"]},
+"bot":{"d":["M12 8L12 4L8 4","M6 8L18 8C19.1 8 20 8.9 20 10L20 18C20 19.1 19.1 20 18 20L6 20C4.9 20 4 19.1 4 18L4 10C4 8.9 4.9 8 6 8Z","M2 14L4 14","M20 14L22 14","M15 13L15 15","M9 13L9 15"],"tags":["robot","ai","chat","assistant","chatbot","automation","machine-learning","ai-assistant"]},
+"box":{"d":["M21 8C21 7.29 20.62 6.63 20 6.27L13 2.27C12.38 1.91 11.62 1.91 11 2.27L4 6.27C3.38 6.63 3 7.29 3 8L3 16C3 16.71 3.38 17.37 4 17.73L11 21.73C11.62 22.09 12.38 22.09 13 21.73L20 17.73C20.62 17.37 21 16.71 21 16Z","M3.3 7L12 12L20.7 7","M12 22L12 12"],"tags":["cube","package","container","storage","geometry","3d","isometric"]},
+"boxes":{"d":["M2.97 12.92C2.37 13.28 2 13.93 2 14.63L2 17.87C2 18.57 2.37 19.22 2.97 19.58L5.97 21.38C6.6 21.76 7.4 21.76 8.03 21.38L12 19L12 13.5L7 10.5Z","M7 16.5L2.26 13.65","M7 16.5L12 13.5","M7 16.5L7 21.67","M12 13.5L12 19L15.97 21.38C16.6 21.76 17.4 21.76 18.03 21.38L21.03 19.58C21.63 19.22 22 18.57 22 17.87L22 14.63C22 13.93 21.63 13.28 21.03 12.92L17 10.5Z","M17 16.5L12 13.5","M17 16.5L21.74 13.65","M17 16.5L17 21.67","M7.97 4.42C7.37 4.78 7 5.43 7 6.13L7 10.5L12 13.5L17 10.5L17 6.13C17 5.43 16.63 4.78 16.03 4.42L13.03 2.62C12.4 2.24 11.6 2.24 10.97 2.62Z","M12 8L7.26 5.15","M12 8L16.74 5.15","M12 13.5L12 8"],"tags":["cubes","packages","parts","group","units","collection","cluster","geometry"]},
+"braces":{"d":["M8 3L7 3C5.9 3 5 3.9 5 5L5 10C5 11.1 4.1 12 3 12C4.1 12 5 12.9 5 14L5 19C5 20.1 5.9 21 7 21L8 21","M16 21L17 21C18.1 21 19 20.1 19 19L19 14C19 12.9 19.9 12 21 12C19.9 12 19 11.1 19 10L19 5C19 3.9 18.1 3 17 3L16 3"],"tags":["json","code","token","curly brackets","curly braces","data","{","}"]},
+"brain":{"d":["M12 18L12 5","M15 13C13.22 12.48 12 10.85 12 9C12 10.85 10.78 12.48 9 13","M17.71 6.29C18.24 5.18 18.04 3.86 17.2 2.96C16.35 2.05 15.05 1.76 13.9 2.21C12.75 2.66 12 3.77 12 5C12 3.77 11.25 2.66 10.1 2.21C8.95 1.76 7.65 2.05 6.8 2.96C5.96 3.86 5.76 5.18 6.29 6.29","M18 5.12C19.19 5.43 20.17 6.27 20.66 7.39C21.16 8.52 21.1 9.81 20.52 10.9","M18 18C19.81 18 21.4 16.78 21.87 15.04C22.33 13.29 21.57 11.44 20 10.54","M19.97 17.48C20.16 18.96 19.51 20.42 18.29 21.27C17.07 22.13 15.47 22.23 14.15 21.54C12.83 20.85 12 19.49 12 18C12 19.49 11.17 20.85 9.85 21.54C8.53 22.23 6.93 22.13 5.71 21.27C4.49 20.42 3.84 18.96 4.03 17.48","M6 18C4.19 18 2.6 16.78 2.13 15.04C1.67 13.29 2.43 11.44 4 10.54","M6 5.12C4.81 5.43 3.83 6.27 3.34 7.39C2.84 8.52 2.9 9.81 3.48 10.89"],"tags":["medical","mind","mental","intellect","cerebral","consciousness","genius","artificial intelligence"]},
+"brain-circuit":{"d":["M12 13L16 13","M12 18L18 18C19.1 18 20 18.9 20 20L20 21","M12 8L20 8","M12 9C12 10.85 10.78 12.48 9 13","M16 8L16 5C16 3.9 16.9 3 18 3","M6 18C4.19 18 2.6 16.78 2.13 15.04C1.67 13.29 2.43 11.44 4 10.54","M6 5.12C4.81 5.43 3.83 6.27 3.34 7.39C2.84 8.52 2.9 9.81 3.48 10.89","M6.29 6.29C5.76 5.18 5.96 3.86 6.8 2.95C7.64 2.05 8.95 1.76 10.1 2.21C11.25 2.66 12 3.77 12 5L12 18C12 19.49 11.17 20.86 9.85 21.54C8.53 22.23 6.93 22.13 5.71 21.27C4.49 20.42 3.84 18.96 4.03 17.48","M15.5 13C15.5 13.28 15.72 13.5 16 13.5C16.28 13.5 16.5 13.28 16.5 13C16.5 12.72 16.28 12.5 16 12.5C15.72 12.5 15.5 12.72 15.5 13Z","M17.5 3C17.5 3.28 17.72 3.5 18 3.5C18.28 3.5 18.5 3.28 18.5 3C18.5 2.72 18.28 2.5 18 2.5C17.72 2.5 17.5 2.72 17.5 3Z","M19.5 21C19.5 21.28 19.72 21.5 20 21.5C20.28 21.5 20.5 21.28 20.5 21C20.5 20.72 20.28 20.5 20 20.5C19.72 20.5 19.5 20.72 19.5 21Z","M19.5 8C19.5 8.28 19.72 8.5 20 8.5C20.28 8.5 20.5 8.28 20.5 8C20.5 7.72 20.28 7.5 20 7.5C19.72 7.5 19.5 7.72 19.5 8Z"],"tags":["medical","mind","mental","intellect","cerebral","consciousness","genius","artificial intelligence"]},
+"brick-wall":{"d":["M5 3L19 3C20.1 3 21 3.9 21 5L21 19C21 20.1 20.1 21 19 21L5 21C3.9 21 3 20.1 3 19L3 5C3 3.9 3.9 3 5 3Z","M12 9L12 15","M16 15L16 21","M16 3L16 9","M3 15L21 15","M3 9L21 9","M8 15L8 21","M8 3L8 9"],"tags":["bricks","mortar","cement","materials","construction","builder","labourer","quantity surveyor"]},
+"bridge":{"d":["M10 9.73L10 16","M14 9.73L14 16","M18 20L18 4","M22 11L18 7C16.58 8.89 14.36 10 12 10C9.64 10 7.42 8.89 6 7L2 11","M22 16L2 16","M6 20L6 4"],"tags":["overpass","cross over","traverse","viaduct","suspension","infrastructure","transportation","crossing"]},
+"brush":{"d":["M11 10L14 13","M6.5 21C8.43 21 10 19.43 10 17.5C10 15.57 8.43 14 6.5 14C4.57 14 3 15.57 3 17.5C3 18.17 2.75 18.81 2.29 19.29C2.01 19.58 1.92 20.01 2.07 20.38C2.23 20.76 2.59 21 3 21Z","M9.97 17.03L21.38 5.62C22.21 4.8 22.21 3.45 21.38 2.62C20.55 1.79 19.2 1.79 18.38 2.62L6.97 14.03"],"tags":["clean","sweep","refactor","remove","draw","paint","color","artist"]},
+"bug":{"d":["M12 20L12 11","M14 7C16.21 7 18 8.79 18 11L18 14C18 17.31 15.31 20 12 20C8.69 20 6 17.31 6 14L6 11C6 8.79 7.79 7 10 7Z","M14.12 3.88L16 2","M21 21C21 18.86 19.32 17.1 17.19 17","M21 5C21 7.03 19.47 8.74 17.45 8.97","M22 13L18 13","M3 21C3 18.86 4.68 17.1 6.81 17","M3 5C3 7.03 4.53 8.74 6.55 8.97","M6 13L2 13","M8 2L9.88 3.88","M9 7.13L9 6C9 4.34 10.34 3 12 3C13.66 3 15 4.34 15 6L15 7.13"],"tags":["issue","error","defect","testing","troubleshoot","problem","report","debug"]},
+"building":{"d":["M12 10L12.01 10","M12 14L12.01 14","M12 6L12.01 6","M16 10L16.01 10","M16 14L16.01 14","M16 6L16.01 6","M8 10L8.01 10","M8 14L8.01 14","M8 6L8.01 6","M9 22L9 19C9 18.45 9.45 18 10 18L14 18C14.55 18 15 18.45 15 19L15 22","M6 2L18 2C19.1 2 20 2.9 20 4L20 20C20 21.1 19.1 22 18 22L6 22C4.9 22 4 21.1 4 20L4 4C4 2.9 4.9 2 6 2Z"],"tags":["organisation","organization"]},
+"building-2":{"d":["M10 12L14 12","M10 8L14 8","M14 21L14 18C14 16.9 13.1 16 12 16C10.9 16 10 16.9 10 18L10 21","M6 10L4 10C2.9 10 2 10.9 2 12L2 19C2 20.1 2.9 21 4 21L20 21C21.1 21 22 20.1 22 19L22 9C22 7.9 21.1 7 20 7L18 7","M6 21L6 5C6 3.9 6.9 3 8 3L16 3C17.1 3 18 3.9 18 5L18 21"],"tags":["organisation","organization","business","company","enterprise","skyscraper","city"]},
+"bus":{"d":["M8 6L8 12","M15 6L15 12","M2 12L21.6 12","M18 18L21 18C21 18 21.5 16.3 21.8 15.2C21.9 14.8 22 14.4 22 14C22 13.6 21.9 13.2 21.8 12.8L20.4 7.8C20.1 6.8 19.1 6 18 6L4 6C2.9 6 2 6.9 2 8L2 18L5 18","M5 18C5 19.1 5.9 20 7 20C8.1 20 9 19.1 9 18C9 16.9 8.1 16 7 16C5.9 16 5 16.9 5 18Z","M9 18L14 18","M14 18C14 19.1 14.9 20 16 20C17.1 20 18 19.1 18 18C18 16.9 17.1 16 16 16C14.9 16 14 16.9 14 18Z"],"tags":["bus","vehicle","transport","trip","coach","road"]},
+"calculator":{"d":["M6 2L18 2C19.1 2 20 2.9 20 4L20 20C20 21.1 19.1 22 18 22L6 22C4.9 22 4 21.1 4 20L4 4C4 2.9 4.9 2 6 2Z","M8 6L16 6","M16 14L16 18","M16 10L16.01 10","M12 10L12.01 10","M8 10L8.01 10","M12 14L12.01 14","M8 14L8.01 14","M12 18L12.01 18","M8 18L8.01 18"],"tags":["count","calculating machine","budget"]},
+"calendar":{"d":["M8 2L8 5","M16 2L16 5","M5 3L19 3C20.1 3 21 3.9 21 5L21 19C21 20.1 20.1 21 19 21L5 21C3.9 21 3 20.1 3 19L3 5C3 3.9 3.9 3 5 3Z","M3 9L21 9"],"tags":["day","date","month","year","timestamp","event","birthday","birthdate"]},
+"camera":{"d":["M14 4C14.73 4 15.41 4.4 15.76 5.05L16.24 5.95C16.59 6.6 17.27 7 18 7L20 7C21.1 7 22 7.9 22 9L22 18C22 19.1 21.1 20 20 20L4 20C2.9 20 2 19.1 2 18L2 9C2 7.9 2.9 7 4 7L6 7C6.73 7 7.41 6.6 7.76 5.95L8.25 5.05C8.59 4.4 9.27 4 10 4Z","M9 13C9 14.66 10.34 16 12 16C13.66 16 15 14.66 15 13C15 11.34 13.66 10 12 10C10.34 10 9 11.34 9 13Z"],"tags":["photography","lens","focus","capture","shot","visual","image","device"]},
+"car":{"d":["M19 17L21 17C21.6 17 22 16.6 22 16L22 13C22 12.1 21.3 11.3 20.5 11.1C18.7 10.6 16 10 16 10C16 10 14.7 8.6 13.8 7.7C13.3 7.3 12.7 7 12 7L5 7C4.4 7 3.9 7.4 3.6 7.9L2.2 10.8C2.07 11.19 2 11.59 2 12L2 16C2 16.6 2.4 17 3 17L5 17","M5 17C5 18.1 5.9 19 7 19C8.1 19 9 18.1 9 17C9 15.9 8.1 15 7 15C5.9 15 5 15.9 5 17Z","M9 17L15 17","M15 17C15 18.1 15.9 19 17 19C18.1 19 19 18.1 19 17C19 15.9 18.1 15 17 15C15.9 15 15 15.9 15 17Z"],"tags":["vehicle","drive","trip","journey"]},
+"cat":{"d":["M12 5C12.67 5 13.35 5.09 14 5.26C15.78 3.26 19.03 2.42 20.42 3C21.82 3.58 20 10 20 10C20.57 11.07 21 12.24 21 13.44C21 17.9 16.97 21 12 21C7.03 21 3 18 3 13.44C3 12.19 3.5 11.04 4 10C4 10 2.11 3.58 3.5 3C4.89 2.42 8.22 3.23 10 5.23C10.66 5.08 11.33 5 12 5","M8 14L8 14.5","M16 14L16 14.5","M11.25 16.25L12.75 16.25L12 17Z"],"tags":["animal","pet","kitten","feline"]},
+"chart-area":{"d":["M3 3L3 19C3 20.1 3.9 21 5 21L21 21","M7 11.21C7 11.07 7.05 10.95 7.15 10.85L9.15 8.85C9.24 8.76 9.37 8.71 9.5 8.71C9.63 8.71 9.76 8.76 9.85 8.85L13.15 12.15C13.24 12.24 13.37 12.29 13.5 12.29C13.63 12.29 13.76 12.24 13.85 12.15L18.15 7.85C18.29 7.71 18.5 7.67 18.69 7.75C18.88 7.82 19 8 19 8.21L19 16C19 16.55 18.55 17 18 17L8 17C7.45 17 7 16.55 7 16Z"],"tags":["diagram","graph","visualization","data","analytics","analysis","statistics","presentation"]},
+"chart-bar":{"d":["M3 3L3 19C3 20.1 3.9 21 5 21L21 21","M7 16L15 16","M7 11L19 11","M7 6L10 6"],"tags":["diagram","graph","visualization","data","analytics","analysis","statistics","presentation"]},
+"chart-column":{"d":["M3 3L3 19C3 20.1 3.9 21 5 21L21 21","M18 17L18 9","M13 17L13 5","M8 17L8 14"],"tags":["diagram","graph","visualization","data","analytics","analysis","statistics","presentation"]},
+"chart-line":{"d":["M3 3L3 19C3 20.1 3.9 21 5 21L21 21","M19 9L14 14L10 10L7 13"],"tags":["diagram","graph","visualization","data","analytics","analysis","statistics","presentation"]},
+"chart-pie":{"d":["M21 12C21.55 12 22 11.55 21.95 11C21.47 6.27 17.73 2.53 13 2.05C12.45 2 12 2.45 12 3L12 11C12 11.55 12.45 12 13 12Z","M21.21 15.89C19.46 20.03 15.16 22.49 10.71 21.91C6.25 21.33 2.73 17.85 2.1 13.4C1.47 8.95 3.88 4.63 8 2.83"],"tags":["diagram","graph","visualization","data","analytics","analysis","statistics","presentation"]},
+"chart-scatter":{"d":["M7 7.5C7 7.78 7.22 8 7.5 8C7.78 8 8 7.78 8 7.5C8 7.22 7.78 7 7.5 7C7.22 7 7 7.22 7 7.5Z","M18 5.5C18 5.78 18.22 6 18.5 6C18.78 6 19 5.78 19 5.5C19 5.22 18.78 5 18.5 5C18.22 5 18 5.22 18 5.5Z","M11 11.5C11 11.78 11.22 12 11.5 12C11.78 12 12 11.78 12 11.5C12 11.22 11.78 11 11.5 11C11.22 11 11 11.22 11 11.5Z","M7 16.5C7 16.78 7.22 17 7.5 17C7.78 17 8 16.78 8 16.5C8 16.22 7.78 16 7.5 16C7.22 16 7 16.22 7 16.5Z","M17 14.5C17 14.78 17.22 15 17.5 15C17.78 15 18 14.78 18 14.5C18 14.22 17.78 14 17.5 14C17.22 14 17 14.22 17 14.5Z","M3 3L3 19C3 20.1 3.9 21 5 21L21 21"],"tags":["diagram","graph","visualization","data","analytics","analysis","statistics","presentation"]},
+"check":{"d":["M20 6L9 17L4 12"],"tags":["checkmark","done","completed","finished","successful","confirmed","verified","validated"]},
+"circle":{"d":["M2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2C6.48 2 2 6.48 2 12Z"],"tags":["off","zero","record","shape"]},
+"circle-alert":{"d":["M2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2C6.48 2 2 6.48 2 12Z","M12 8L12 12","M12 16L12.01 16"],"tags":["alert","warning","danger","caution","notice","error","risk","concern"]},
+"circle-check":{"d":["M2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2C6.48 2 2 6.48 2 12Z","M16 9L10.5 14.5L8 12"],"tags":["checkmark","done","completed","finished","successful","confirmed","verified","validated"]},
+"circle-help":{"d":["M2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2C6.48 2 2 6.48 2 12Z","M9 9.5C9 8.12 10.34 7 12 7C13.66 7 15 8.12 15 9.5C15 11.5 13 11.5 12 13","M12 17L12.01 17"],"tags":["help","assistance","support","guide","tutorial","manual","faq","hint"]},
+"circle-x":{"d":["M2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2C6.48 2 2 6.48 2 12Z","M15 9L9 15","M9 9L15 15"],"tags":["x","remove","delete","cancel","clear","close","discard","dismiss"]},
+"circuit-board":{"d":["M5 3L19 3C20.1 3 21 3.9 21 5L21 19C21 20.1 20.1 21 19 21L5 21C3.9 21 3 20.1 3 19L3 5C3 3.9 3.9 3 5 3Z","M11 9L15 9C16.1 9 17 8.1 17 7L17 3","M7 9C7 10.1 7.9 11 9 11C10.1 11 11 10.1 11 9C11 7.9 10.1 7 9 7C7.9 7 7 7.9 7 9Z","M7 21L7 17C7 15.9 7.9 15 9 15L13 15","M13 15C13 16.1 13.9 17 15 17C16.1 17 17 16.1 17 15C17 13.9 16.1 13 15 13C13.9 13 13 13.9 13 15Z"],"tags":["computing","electricity","electronics"]},
+"clipboard":{"d":["M9 2L15 2C15.55 2 16 2.45 16 3L16 5C16 5.55 15.55 6 15 6L9 6C8.45 6 8 5.55 8 5L8 3C8 2.45 8.45 2 9 2Z","M16 4L18 4C19.1 4 20 4.9 20 6L20 20C20 21.1 19.1 22 18 22L6 22C4.9 22 4 21.1 4 20L4 6C4 4.9 4.9 4 6 4L8 4"],"tags":["copy","paste"]},
+"clipboard-check":{"d":["M9 2L15 2C15.55 2 16 2.45 16 3L16 5C16 5.55 15.55 6 15 6L9 6C8.45 6 8 5.55 8 5L8 3C8 2.45 8.45 2 9 2Z","M16 4L18 4C19.1 4 20 4.9 20 6L20 20C20 21.1 19.1 22 18 22L6 22C4.9 22 4 21.1 4 20L4 6C4 4.9 4.9 4 6 4L8 4","M9 14L11 16L15 12"],"tags":["copy","paste","checkmark","done","completed","finished","successful","confirmed"]},
+"clipboard-list":{"d":["M9 2L15 2C15.55 2 16 2.45 16 3L16 5C16 5.55 15.55 6 15 6L9 6C8.45 6 8 5.55 8 5L8 3C8 2.45 8.45 2 9 2Z","M16 4L18 4C19.1 4 20 4.9 20 6L20 20C20 21.1 19.1 22 18 22L6 22C4.9 22 4 21.1 4 20L4 6C4 4.9 4.9 4 6 4L8 4","M12 11L16 11","M12 16L16 16","M8 11L8.01 11","M8 16L8.01 16"],"tags":["copy","paste","text","typography","typesetting","formatting","writing","lines"]},
+"clock":{"d":["M2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2C6.48 2 2 6.48 2 12Z","M12 6L12 12L16 14"],"tags":["clock","time","hour","minute","second","timestamp","timer","duration"]},
+"cloud":{"d":["M17.5 19L9 19C5.4 19 2.38 16.26 2.03 12.67C1.69 9.09 4.12 5.82 7.66 5.13C11.2 4.44 14.68 6.55 15.71 10L17.5 10C19.99 10 22 12.01 22 14.5C22 16.99 19.99 19 17.5 19"],"tags":["weather"]},
+"cloud-download":{"d":["M12 21L12 13","M5 16.75C2.48 14.99 1.4 11.8 2.34 8.88C3.27 5.95 6 3.98 9.07 4.01C12.14 4.03 14.83 6.06 15.71 9L17.5 9C19.69 9 21.56 10.58 21.93 12.74C22.3 14.9 21.07 17.01 19 17.74","M9 18L12 21L15 18"],"tags":["import","install","installation"]},
+"cloud-rain":{"d":["M4 14.9C1.96 12.82 1.43 9.7 2.65 7.06C3.88 4.42 6.6 2.81 9.51 3.02C12.41 3.23 14.88 5.21 15.71 8L17.5 8C19.48 8 21.23 9.3 21.81 11.19C22.38 13.09 21.65 15.14 20 16.24","M16 14L16 20","M8 14L8 20","M12 16L12 22"],"tags":["weather","rainfall"]},
+"cloud-upload":{"d":["M12 13L12 21","M5 16.75C2.48 14.99 1.4 11.8 2.34 8.88C3.27 5.96 6 3.98 9.07 4.01C12.14 4.04 14.83 6.06 15.71 9L17.5 9C19.69 9 21.56 10.58 21.93 12.74C22.3 14.9 21.07 17.01 19 17.74","M9 16L12 13L15 16"],"tags":["file","deploy","deployment"]},
+"code":{"d":["M16 18L22 12L16 6","M8 6L2 12L8 18"],"tags":["coding","programming","development","developer","dev","source","html","xml"]},
+"coffee":{"d":["M10 2L10 4","M14 2L14 4","M16 8C16.55 8 17 8.45 17 9L17 17C17 19.21 15.21 21 13 21L7 21C4.79 21 3 19.21 3 17L3 9C3 8.45 3.45 8 4 8L18 8C20.21 8 22 9.79 22 12C22 14.21 20.21 16 18 16L17 16","M6 2L6 4"],"tags":["drink","cup","mug","tea","cafe","hot","beverage"]},
+"cog":{"d":["M11 10.27L7 3.34","M11 13.73L7 20.66","M12 22L12 20","M12 2L12 4","M14 12L22 12","M17 20.66L16 18.93","M17 3.34L16 5.07","M2 12L4 12","M20.66 17L18.93 16","M20.66 7L18.93 8","M3.34 17L5.07 16","M3.34 7L5.07 8","M10 12C10 13.1 10.9 14 12 14C13.1 14 14 13.1 14 12C14 10.9 13.1 10 12 10C10.9 10 10 10.9 10 12Z","M4 12C4 16.42 7.58 20 12 20C16.42 20 20 16.42 20 12C20 7.58 16.42 4 12 4C7.58 4 4 7.58 4 12Z"],"tags":["cog","cogwheel","gear","pinion","sprocket","settings","configuration","preferences"]},
+"coins":{"d":["M13.74 17.74C12.92 20.48 10.26 22.25 7.41 21.97C4.56 21.69 2.31 19.44 2.03 16.59C1.75 13.74 3.52 11.08 6.26 10.26","M15 6L16 6L16 10","M6.13 14.77L7 14.27L9 17.73","M10 8C10 11.31 12.69 14 16 14C19.31 14 22 11.31 22 8C22 4.69 19.31 2 16 2C12.69 2 10 4.69 10 8Z"],"tags":["digit","number","numeral","numeric","numerical","money","cash","finance"]},
+"column":{"d":["M5 3L19 3L19 6L5 6Z","M8 6L8 18","M16 6L16 18","M5 18L19 18L19 21L5 21Z"],"tags":["pillar","support","structure","own"]},
+"compass":{"d":["M2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2C6.48 2 2 6.48 2 12Z","M16.24 7.76L14.44 13.17C14.24 13.77 13.77 14.24 13.17 14.44L7.76 16.24L9.56 10.83C9.76 10.23 10.23 9.76 10.83 9.56Z"],"tags":["direction","north","east","south","west","browser"]},
+"concrete-cylinder":{"d":["M6 5C6 6.38 8.69 7.5 12 7.5C15.31 7.5 18 6.38 18 5C18 3.62 15.31 2.5 12 2.5C8.69 2.5 6 3.62 6 5Z","M6 5L6 19C6 20.38 8.69 21.5 12 21.5C15.31 21.5 18 20.38 18 19L18 5","M12 9L10 12L13 14L11 17.5"],"tags":["core","specimen","compressive strength","astm c39","own"]},
+"cone":{"d":["M20.9 18.55L12.9 2.57C12.73 2.23 12.38 2.01 12 2.01C11.62 2.01 11.27 2.23 11.1 2.57L3.1 18.55","M3 19C3 20.66 7.03 22 12 22C16.97 22 21 20.66 21 19C21 17.34 16.97 16 12 16C7.03 16 3 17.34 3 19Z"],"tags":["conical","triangle","triangular","geometry","filter","funnel","hopper","spotlight"]},
+"construction":{"d":["M3 6L21 6C21.55 6 22 6.45 22 7L22 13C22 13.55 21.55 14 21 14L3 14C2.45 14 2 13.55 2 13L2 7C2 6.45 2.45 6 3 6Z","M17 14L17 21","M7 14L7 21","M17 3L17 6","M7 3L7 6","M10 14L2.3 6.3","M14 6L21.7 13.7","M8 6L16 14"],"tags":["roadwork","maintenance","blockade","barricade"]},
+"copy":{"d":["M10 8L20 8C21.1 8 22 8.9 22 10L22 20C22 21.1 21.1 22 20 22L10 22C8.9 22 8 21.1 8 20L8 10C8 8.9 8.9 8 10 8Z","M4 16C2.9 16 2 15.1 2 14L2 4C2 2.9 2.9 2 4 2L14 2C15.1 2 16 2.9 16 4"],"tags":["clone","duplicate","multiple"]},
+"cpu":{"d":["M12 20L12 22","M12 2L12 4","M17 20L17 22","M17 2L17 4","M2 12L4 12","M2 17L4 17","M2 7L4 7","M20 12L22 12","M20 17L22 17","M20 7L22 7","M7 20L7 22","M7 2L7 4","M6 4L18 4C19.1 4 20 4.9 20 6L20 18C20 19.1 19.1 20 18 20L6 20C4.9 20 4 19.1 4 18L4 6C4 4.9 4.9 4 6 4Z","M9 8L15 8C15.55 8 16 8.45 16 9L16 15C16 15.55 15.55 16 15 16L9 16C8.45 16 8 15.55 8 15L8 9C8 8.45 8.45 8 9 8Z"],"tags":["processor","cores","technology","computer","chip","circuit","memory","ram"]},
+"crack":{"d":["M3 5L21 5L21 19L3 19Z","M12 5L10 9L14 12L11 15L12.5 19"],"tags":["damage","distress","defect","own"]},
+"credit-card":{"d":["M4 5L20 5C21.1 5 22 5.9 22 7L22 17C22 18.1 21.1 19 20 19L4 19C2.9 19 2 18.1 2 17L2 7C2 5.9 2.9 5 4 5Z","M2 10L22 10","M6 14L8 14"],"tags":["bank","purchase","payment","cc","cashier","merchant","banking","wallet"]},
+"crosshair":{"d":["M2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2C6.48 2 2 6.48 2 12Z","M22 12L18 12","M6 12L2 12","M12 6L12 2","M12 22L12 18"],"tags":["aim","target"]},
+"cylinder":{"d":["M3 5C3 6.66 7.03 8 12 8C16.97 8 21 6.66 21 5C21 3.34 16.97 2 12 2C7.03 2 3 3.34 3 5Z","M3 5L3 19C3 20.66 7.03 22 12 22C16.97 22 21 20.66 21 19L21 5"],"tags":["shape","elliptical","geometry","container","storage","tin","pot"]},
+"database":{"d":["M3 5C3 6.66 7.03 8 12 8C16.97 8 21 6.66 21 5C21 3.34 16.97 2 12 2C7.03 2 3 3.34 3 5Z","M3 5L3 19C3 20.66 7.03 22 12 22C16.97 22 21 20.66 21 19L21 5","M3 12C3 13.66 7.03 15 12 15C16.97 15 21 13.66 21 12"],"tags":["storage","memory","container","tin","pot","bytes","servers","sql"]},
+"diamond":{"d":["M2.7 10.3C2.25 10.75 1.99 11.37 1.99 12.01C1.99 12.64 2.25 13.26 2.7 13.71L10.29 21.3C10.74 21.75 11.36 22.01 11.99 22.01C12.63 22.01 13.25 21.75 13.7 21.3L21.29 13.71C21.74 13.26 22 12.64 22 12.01C22 11.37 21.74 10.75 21.29 10.3L13.7 2.71C13.25 2.26 12.63 2 11.99 2C11.36 2 10.74 2.26 10.29 2.71Z"],"tags":["square","rectangle","oblique","rhombus","shape","suit","playing","cards"]},
+"dices":{"d":["M4 10L12 10C13.1 10 14 10.9 14 12L14 20C14 21.1 13.1 22 12 22L4 22C2.9 22 2 21.1 2 20L2 12C2 10.9 2.9 10 4 10Z","M17.92 14L21.42 10.5C22.19 9.65 22.19 8.35 21.42 7.5L16.42 2.58C15.57 1.81 14.27 1.81 13.42 2.58L10 6","M6 18L6.01 18","M10 14L10.01 14","M15 6L15.01 6","M18 9L18.01 9"],"tags":["dice","random","tabletop","board","game"]},
+"divide":{"d":["M11 6C11 6.55 11.45 7 12 7C12.55 7 13 6.55 13 6C13 5.45 12.55 5 12 5C11.45 5 11 5.45 11 6Z","M5 12L19 12","M11 18C11 18.55 11.45 19 12 19C12.55 19 13 18.55 13 18C13 17.45 12.55 17 12 17C11.45 17 11 17.45 11 18Z"],"tags":["calculate","math","division","operator","code","\u00f7","/"]},
+"dna":{"d":["M10 16L11.5 17.5","M14 8L12.5 6.5","M15 2C13.2 4 12.48 6 12.19 7.99","M16.5 10.5L17.5 11.5","M17 6L14.11 3.11","M2 15C8.67 9 15.33 15 22 9","M20 9L20.89 9.89","M3.11 14.11L4 15","M6.5 12.5L7.5 13.5","M7 18L9.89 20.89","M9 22C10.8 20 11.52 18 11.81 16.01"],"tags":["gene","gmo","helix","heredity","chromosome","nucleic acid"]},
+"dog":{"d":["M11.25 16.25L12.75 16.25L12 17Z","M16 14L16 14.5","M4.42 11.25C4.14 12.33 4 13.44 4 14.56C4 18.73 7.58 21 12 21C16.42 21 20 18.73 20 14.56C20 13.44 19.83 12.32 19.51 11.25","M8 14L8 14.5","M8.5 8.5C8.12 9.55 7.42 10.53 6.16 11C4.23 11.72 2.58 10.7 2.5 10C2.39 9.01 3.68 3.47 6.5 3C8.42 2.68 10.15 3.84 10.15 5.23C11.42 4.91 12.74 4.93 14 5.28C14 3.89 15.84 2.68 17.77 3C20.59 3.47 21.88 9.01 21.77 10C21.69 10.7 20.04 11.72 18.11 11C16.85 10.53 16.26 9.55 15.87 8.5"],"tags":["animal","pet","puppy","hound","canine"]},
+"dollar-sign":{"d":["M12 3L12 21","M17 5L9.5 5C7.57 5 6 6.57 6 8.5C6 10.43 7.57 12 9.5 12L14.5 12C16.43 12 18 13.57 18 15.5C18 17.43 16.43 19 14.5 19L6 19"],"tags":["currency","money","cash","banknote","funds","finance","payment","balance"]},
+"door-open":{"d":["M10 21L2 21","M10 3L7 3C5.9 3 5 3.9 5 5L5 21","M14 12L14.01 12","M19 21L19 5C19 4.02 18.29 3.19 17.32 3.03L11.16 2.01C10.87 1.97 10.58 2.05 10.35 2.24C10.13 2.43 10 2.71 10 3L10 21C10 21.29 10.12 21.56 10.34 21.75C10.55 21.94 10.84 22.03 11.12 21.99Z","M22 21L19 21"],"tags":["entrance","entry","exit","ingress","egress","gate","gateway","emergency exit"]},
+"download":{"d":["M12 15L12 3","M21 15L21 19C21 20.1 20.1 21 19 21L5 21C3.9 21 3 20.1 3 19L3 15","M7 10L12 15L17 10"],"tags":["import","export","save","pull","install","installation"]},
+"drain":{"d":["M3 6L21 6","M5 6L8 12L16 12L19 6","M10 12L10 17","M14 12L14 17","M12 19L12 21.5"],"tags":["drainage","water","outlet","own"]},
+"drill":{"d":["M10 18C10.55 18 11 18.45 11 19L11 21C11 21.55 10.55 22 10 22L5 22C3.34 22 2 20.66 2 19C2 18.45 2.45 18 3 18Z","M13 10L4 10C2.9 10 2 9.1 2 8L2 4C2 2.9 2.9 2 4 2L13 2C13.55 2 14 2.45 14 3L14 9C14 9.55 13.55 10 13 10L12.19 13.24C12.08 13.69 11.68 14 11.22 14L8 14","M14 4L17 4C17.55 4 18 4.45 18 5L18 7C18 7.55 17.55 8 17 8L14 8","M18 6L22 6","M5 10L3 18","M7 18L9 10"],"tags":["power","bit","head","hole","diy","toolbox","build","construction"]},
+"droplet":{"d":["M12 22C15.87 22 19 18.87 19 15C19 13 18 11.1 16 9.5C14 7.9 12.5 5.5 12 3C11.5 5.5 10 7.9 8 9.5C6 11.1 5 13 5 15C5 18.87 8.13 22 12 22"],"tags":["water","weather","liquid","fluid","wet","moisture","damp","bead"]},
+"droplets":{"d":["M7 16.3C9.2 16.3 11 14.47 11 12.25C11 11.09 10.43 9.99 9.29 9.06C8.15 8.13 7.29 6.75 7 5.3C6.71 6.75 5.86 8.14 4.71 9.06C3.56 9.98 3 11.1 3 12.25C3 14.47 4.8 16.3 7 16.3","M12.56 6.6C13.25 5.5 13.73 4.29 14 3.02C14.5 5.52 16 7.92 18 9.52C20 11.12 21 13.02 21 15.02C21.01 17.85 19.32 20.4 16.71 21.49C14.1 22.58 11.09 21.99 9.09 19.99"],"tags":["water","weather","liquid","fluid","wet","moisture","damp","bead"]},
+"equal":{"d":["M5 9L19 9","M5 15L19 15"],"tags":["calculate","math","operator","assignment","code","="]},
+"eraser":{"d":["M21 21L8 21C7.47 21 6.96 20.79 6.58 20.41L2.59 16.41C1.81 15.63 1.81 14.37 2.59 13.59L12.59 3.59C12.96 3.21 13.47 3 14 3C14.53 3 15.04 3.21 15.42 3.59L21.41 9.59C22.19 10.37 22.19 11.63 21.41 12.41L12.83 21","M5.08 11.09L13.91 19.92"],"tags":["minus","remove","delete","cancel","erase","subtract","reduce","clear"]},
+"eye":{"d":["M2.06 12.35C1.98 12.12 1.98 11.88 2.06 11.65C3.72 7.63 7.65 5 12 5C16.35 5 20.28 7.63 21.94 11.65C22.02 11.88 22.02 12.12 21.94 12.35C20.28 16.37 16.35 19 12 19C7.65 19 3.72 16.37 2.06 12.35","M9 12C9 13.66 10.34 15 12 15C13.66 15 15 13.66 15 12C15 10.34 13.66 9 12 9C10.34 9 9 10.34 9 12Z"],"tags":["view","watch","see","show","expose","reveal","display","visible"]},
+"eye-off":{"d":["M10.73 5.08C15.52 4.51 20.1 7.19 21.94 11.65C22.02 11.88 22.02 12.12 21.94 12.35C21.57 13.24 21.08 14.08 20.49 14.84","M14.08 14.16C12.91 15.29 11.04 15.28 9.88 14.12C8.72 12.96 8.71 11.09 9.84 9.92","M17.48 17.5C14.79 19.09 11.55 19.43 8.59 18.45C5.63 17.46 3.25 15.23 2.06 12.35C1.98 12.12 1.98 11.88 2.06 11.65C2.95 9.5 4.51 7.7 6.51 6.51","M2 2L22 22"],"tags":["view","watch","see","show","expose","reveal","display","visible"]},
+"factory":{"d":["M12 16L12.01 16","M16 16L16.01 16","M3 19C3 20.1 3.9 21 5 21L19 21C20.1 21 21 20.1 21 19L21 8.5C21 8.32 20.9 8.15 20.74 8.06C20.58 7.97 20.39 7.98 20.23 8.08L15.77 10.92C15.61 11.02 15.42 11.03 15.26 10.94C15.1 10.85 15 10.68 15 10.5L15 8.5C15 8.32 14.9 8.15 14.74 8.06C14.58 7.97 14.39 7.98 14.23 8.08L9.77 10.92C9.62 11.02 9.42 11.03 9.26 10.94C9.1 10.85 9 10.68 9 10.5L9 5C9 3.9 8.1 3 7 3L5 3C3.9 3 3 3.9 3 5Z","M8 16L8.01 16"],"tags":["building","business","energy","industry","manufacture","sector"]},
+"file":{"d":["M6 22C4.9 22 4 21.1 4 20L4 4C4 2.9 4.9 2 6 2L14 2C14.64 2 15.25 2.25 15.7 2.71L19.29 6.29C19.75 6.75 20 7.36 20 8L20 20C20 21.1 19.1 22 18 22Z","M14 2L14 7C14 7.55 14.45 8 15 8L20 8"],"tags":["document"]},
+"file-text":{"d":["M6 22C4.9 22 4 21.1 4 20L4 4C4 2.9 4.9 2 6 2L14 2C14.64 2 15.25 2.25 15.7 2.71L19.29 6.29C19.75 6.75 20 7.36 20 8L20 20C20 21.1 19.1 22 18 22Z","M14 2L14 7C14 7.55 14.45 8 15 8L20 8","M10 9L8 9","M16 13L8 13","M16 17L8 17"],"tags":["document","text","typography","typesetting","formatting","writing","lines","paragraph"]},
+"files":{"d":["M15 2L11 2C9.9 2 9 2.9 9 4L9 15C9 16.1 9.9 17 11 17L19 17C20.1 17 21 16.1 21 15L21 8","M16.71 2.71C16.25 2.25 15.64 2 15 2L15 7C15 7.55 15.45 8 16 8L21 8C21 7.36 20.75 6.75 20.29 6.29Z","M5 7C3.9 7 3 7.9 3 9L3 20C3 21.1 3.9 22 5 22L13 22C13.71 22 14.37 21.62 14.73 21"],"tags":["multiple","copy","documents"]},
+"filter":{"d":["M2 5L22 5","M6 12L18 12","M9 19L15 19"],"tags":["text","typography","typesetting","formatting","writing","lines","paragraph","options"]},
+"fish":{"d":["M6.5 12C7.44 8.54 11.44 6 15 6C18.56 6 21.06 8.54 22 12C21.06 15.47 18.56 18 15 18C11.44 18 7.44 15.47 6.5 12","M18 12L18 12.5","M16 17.93C13.33 14.43 13.33 9.57 16 6.07","M7 10.67C7 8 5.58 5.97 2.73 5.5C1.73 7 1.73 10.5 2.96 12C1.72 13.5 1.72 17 2.73 18.5C5.58 18.03 7 16 7 13.33","M10.46 7.26C10.2 5.88 9.17 4.24 8 3L13.8 3C14.78 3 15.62 3.7 15.78 4.67L16.01 6.07","M16.01 17.93L15.78 19.33C15.62 20.3 14.78 21 13.8 21L9.5 21C10.47 19.9 11 18.48 10.99 17.02"],"tags":["dish","restaurant","course","meal","seafood","pet","sea","marine"]},
+"flag":{"d":["M4 22L4 4C4 3.69 4.15 3.39 4.4 3.2C5.44 2.42 6.7 2 8 2C11 2 13 4 15.33 4C16.67 4 17.69 3.73 18.4 3.2C18.7 2.97 19.11 2.94 19.45 3.11C19.79 3.27 20 3.62 20 4L20 14C20 14.31 19.85 14.61 19.6 14.8C18.56 15.58 17.3 16 16 16C13 16 11 14 8 14C6.52 14 5.1 14.54 4 15.53"],"tags":["report","marker","notification","warning","milestone","goal","notice","signal"]},
+"flame":{"d":["M12 3C12.67 5.67 14 7.83 16 9.5C18 11.17 19 13 19 15C19 18.87 15.87 22 12 22C8.13 22 5 18.87 5 15C5 13.92 5.35 12.87 6 12C6 13.38 7.12 14.5 8.5 14.5C9.88 14.5 11 13.38 11 12C11 10 9.5 9 9.5 7C9.5 5.67 10.33 4.33 12 3"],"tags":["heat","burn","light","glow","ignite","passion","ember","fire"]},
+"flask-conical":{"d":["M14 2L14 8C14 8.34 14.08 8.67 14.24 8.96L19.75 19.04C20.09 19.66 20.08 20.41 19.72 21.02C19.36 21.63 18.71 22 18 22L6 22C5.29 22 4.64 21.63 4.28 21.02C3.92 20.41 3.91 19.66 4.25 19.04L9.75 8.96C9.92 8.67 10 8.34 10 8L10 2","M6.45 15L17.55 15","M8.5 2L15.5 2"],"tags":["beaker","erlenmeyer","lab","chemistry","experiment","test"]},
+"folder":{"d":["M20 20C21.1 20 22 19.1 22 18L22 8C22 6.9 21.1 6 20 6L12.1 6C11.42 6.01 10.78 5.67 10.41 5.1L9.6 3.9C9.23 3.34 8.6 3 7.93 3L4 3C2.9 3 2 3.9 2 5L2 18C2 19.1 2.9 20 4 20Z"],"tags":["directory"]},
+"folder-open":{"d":["M6 14L7.5 11.1C7.83 10.44 8.5 10.02 9.24 10L20 10C20.62 10 21.2 10.28 21.58 10.77C21.96 11.26 22.09 11.9 21.94 12.5L20.4 18.5C20.17 19.39 19.37 20.01 18.45 20L4 20C2.9 20 2 19.1 2 18L2 5C2 3.9 2.9 3 4 3L7.9 3C8.58 2.99 9.22 3.33 9.59 3.9L10.4 5.1C10.77 5.66 11.4 6 12.07 6L18 6C19.1 6 20 6.9 20 8L20 10"],"tags":["directory"]},
+"footprints":{"d":["M4 16L4 13.62C4 11.5 2.97 10.5 3 8C3.03 5.28 4.49 2 7.5 2C9.37 2 10 3.8 10 5.5C10 8.61 8 11.16 8 14.18L8 16C8 17.1 7.1 18 6 18C4.9 18 4 17.1 4 16","M20 20L20 17.62C20 15.5 21.03 14.5 21 12C20.97 9.28 19.51 6 16.5 6C14.63 6 14 7.8 14 9.5C14 12.61 16 15.16 16 18.18L16 20C16 21.1 16.9 22 18 22C19.1 22 20 21.1 20 20","M16 17L20 17","M4 13L8 13"],"tags":["steps","walking","foot","feet","trail","shoe"]},
+"frame":{"d":["M4 21L4 6L20 6L20 21","M4 13L20 13","M2 21L6 21","M18 21L22 21"],"tags":["portal","building frame","structure","own"]},
+"fuel":{"d":["M14 13L16 13C17.1 13 18 13.9 18 15L18 17C18 18.1 18.9 19 20 19C21.1 19 22 18.1 22 17L22 10C22 9.47 21.79 8.96 21.41 8.58L18 5","M14 21L14 5C14 3.9 13.1 3 12 3L5 3C3.9 3 3 3.9 3 5L3 21","M2 21L15 21","M3 9L14 9"],"tags":["filling-station","gas","petrol","tank"]},
+"funnel":{"d":["M10 20C10 20.38 10.21 20.73 10.55 20.89L12.55 21.89C12.86 22.05 13.23 22.03 13.53 21.85C13.82 21.67 14 21.35 14 21L14 14C14 13.5 14.18 13.03 14.52 12.66L21.74 4.67C22 4.38 22.07 3.96 21.91 3.59C21.75 3.23 21.39 3 21 3L3 3C2.6 3 2.25 3.23 2.09 3.59C1.93 3.96 1.99 4.38 2.26 4.67L9.48 12.66C9.82 13.03 10 13.5 10 14Z"],"tags":["filter","hopper"]},
+"gamepad-2":{"d":["M6 11L10 11","M8 9L8 13","M15 12L15.01 12","M18 10L18.01 10","M17.32 5L6.68 5C4.63 5 2.91 6.55 2.7 8.59L2.68 8.74C2.6 9.42 2 14.46 2 16C2 17.66 3.34 19 5 19C6 19 6.5 18.5 7 18L8.41 16.59C8.79 16.21 9.3 16 9.83 16L14.17 16C14.7 16 15.21 16.21 15.59 16.59L17 18C17.5 18.5 18 19 19 19C20.66 19 22 17.66 22 16C22 14.46 21.4 9.42 21.32 8.74C21.31 8.69 21.3 8.64 21.3 8.59C21.09 6.55 19.37 5 17.32 5"],"tags":["console"]},
+"gauge":{"d":["M12 14L16 10","M3.34 19C0.91 14.8 1.85 9.46 5.57 6.34C9.29 3.22 14.71 3.22 18.43 6.34C22.15 9.46 23.09 14.8 20.66 19"],"tags":["dashboard","dial","meter","speed","pressure","measure","level"]},
+"gift":{"d":["M12 7L12 21","M20 11L20 19C20 20.1 19.1 21 18 21L6 21C4.9 21 4 20.1 4 19L4 11","M7.5 7C6.12 7 5 5.88 5 4.5C5 3.12 6.12 2 7.5 2C9.47 1.97 11.26 3.95 12 7C12.74 3.95 14.53 1.97 16.5 2C17.88 2 19 3.12 19 4.5C19 5.88 17.88 7 16.5 7","M4 7L20 7C20.55 7 21 7.45 21 8L21 10C21 10.55 20.55 11 20 11L4 11C3.45 11 3 10.55 3 10L3 8C3 7.45 3.45 7 4 7Z"],"tags":["present","box","birthday","party"]},
+"git-branch":{"d":["M15 6C10.03 6 6 10.03 6 15L6 3","M15 6C15 7.66 16.34 9 18 9C19.66 9 21 7.66 21 6C21 4.34 19.66 3 18 3C16.34 3 15 4.34 15 6Z","M3 18C3 19.66 4.34 21 6 21C7.66 21 9 19.66 9 18C9 16.34 7.66 15 6 15C4.34 15 3 16.34 3 18Z"],"tags":["code","version control","vcs","repository"]},
+"git-merge":{"d":["M15 18C15 19.66 16.34 21 18 21C19.66 21 21 19.66 21 18C21 16.34 19.66 15 18 15C16.34 15 15 16.34 15 18Z","M3 6C3 7.66 4.34 9 6 9C7.66 9 9 7.66 9 6C9 4.34 7.66 3 6 3C4.34 3 3 4.34 3 6Z","M6 21L6 9C6 13.97 10.03 18 15 18"],"tags":["code","version control","ci/cd","cicd"]},
+"globe":{"d":["M2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2C6.48 2 2 6.48 2 12Z","M12 2C6.67 7.6 6.67 16.4 12 22C17.33 16.4 17.33 7.6 12 2","M2 12L22 12"],"tags":["world","browser","language","translate","location","country","coverage","publish"]},
+"graduation-cap":{"d":["M21.42 10.92C21.79 10.76 22.02 10.4 22.02 10C22.01 9.6 21.77 9.24 21.4 9.08L12.83 5.18C12.3 4.94 11.7 4.94 11.17 5.18L2.6 9.08C2.24 9.24 2 9.6 2 10C2 10.39 2.24 10.75 2.6 10.91L11.17 14.82C11.7 15.06 12.3 15.06 12.83 14.82Z","M22 10L22 16","M6 12.5L6 16C6 17.66 8.69 19 12 19C15.31 19 18 17.66 18 16L18 12.5"],"tags":["school","university","learn","study","mortarboard","education","ceremony","academic"]},
+"grid-3x3":{"d":["M5 3L19 3C20.1 3 21 3.9 21 5L21 19C21 20.1 20.1 21 19 21L5 21C3.9 21 3 20.1 3 19L3 5C3 3.9 3.9 3 5 3Z","M3 9L21 9","M3 15L21 15","M9 3L9 21","M15 3L15 21"],"tags":["table","rows","columns"]},
+"hammer":{"d":["M15 12L5.63 21.37C4.8 22.2 3.46 22.2 2.63 21.37C1.8 20.55 1.8 19.2 2.63 18.37L12 9","M18 15L22 11","M21.5 11.5L19.59 9.59C19.21 9.21 19 8.7 19 8.17L19 7.83C19 7.3 18.79 6.79 18.41 6.41L16.76 4.76C15.63 3.63 14.11 3 12.52 3L9 3L10.24 4.24C11.37 5.37 12 6.89 12 8.48L12 10L14 12L15.17 12C15.7 12 16.21 12.21 16.59 12.59L18.5 14.5"],"tags":["mallet","nails","diy","toolbox","build","construction"]},
+"hand":{"d":["M18 11L18 6C18 4.9 17.1 4 16 4C14.9 4 14 4.9 14 6","M14 10L14 4C14 2.9 13.1 2 12 2C10.9 2 10 2.9 10 4L10 6","M10 10.5L10 6C10 4.9 9.1 4 8 4C6.9 4 6 4.9 6 6L6 14","M18 8C18 6.9 18.9 6 20 6C21.1 6 22 6.9 22 8L22 14C22 18.42 18.42 22 14 22L12 22C9.2 22 7.5 21.14 6.01 19.66L2.41 16.06C1.7 15.27 1.73 14.06 2.48 13.3C3.24 12.55 4.45 12.52 5.24 13.24L7 15"],"tags":["wave","move","mouse","grab","welcome","hello","hi","greeting"]},
+"hand-helping":{"d":["M11 12L13 12C14.1 12 15 11.1 15 10C15 8.9 14.1 8 13 8L10 8C9.4 8 8.9 8.2 8.6 8.6L3 14","M7 18L8.6 16.6C8.9 16.2 9.4 16 10 16L14 16C15.1 16 16.1 15.6 16.8 14.8L21.4 10.4C22.2 9.64 22.24 8.37 21.48 7.57C20.72 6.77 19.45 6.73 18.65 7.49L14.45 11.39","M2 13L8 19"],"tags":["agreement","help","proposal","charity","begging","terms"]},
+"handshake":{"d":["M11 17L13 19C13.83 19.83 15.17 19.83 16 19C16.83 18.17 16.83 16.83 16 16","M14 14L16.5 16.5C17.33 17.33 18.67 17.33 19.5 16.5C20.33 15.67 20.33 14.33 19.5 13.5L15.62 9.62C14.45 8.45 12.55 8.45 11.38 9.62L10.5 10.5C9.67 11.33 8.33 11.33 7.5 10.5C6.67 9.67 6.67 8.33 7.5 7.5L10.31 4.69C12.19 2.82 15.09 2.46 17.37 3.82L17.84 4.1C18.27 4.36 18.77 4.45 19.26 4.35L21 4","M21 3L22 14L20 14","M3 3L2 14L8.5 20.5C9.33 21.33 10.67 21.33 11.5 20.5C12.33 19.67 12.33 18.33 11.5 17.5","M3 4L11 4"],"tags":["agreement","partnership","deal","business","assistance","cooperation","friendship","union"]},
+"hard-drive":{"d":["M10 16L10.01 16","M2.21 11.58C2.07 11.86 2 12.16 2 12.47L2 18C2 19.1 2.9 20 4 20L20 20C21.1 20 22 19.1 22 18L22 12.47C22 12.16 21.93 11.86 21.79 11.58L18.55 5.11C18.21 4.43 17.52 4 16.76 4L7.24 4C6.48 4 5.79 4.43 5.45 5.11Z","M21.95 12.01L2.05 12.01","M6 16L6.01 16"],"tags":["computer","server","memory","data","ssd","disk","hard disk","storage"]},
+"hard-hat":{"d":["M10 10L10 5C10 4.45 10.45 4 11 4L13 4C13.55 4 14 4.45 14 5L14 10","M14 6C17.31 6 20 8.69 20 12L20 15","M4 15L4 12C4 8.69 6.69 6 10 6","M3 15L21 15C21.55 15 22 15.45 22 16L22 18C22 18.55 21.55 19 21 19L3 19C2.45 19 2 18.55 2 18L2 16C2 15.45 2.45 15 3 15Z"],"tags":["helmet","construction","safety"]},
+"hash":{"d":["M4 9L20 9","M4 15L20 15","M10 3L8 21","M16 3L14 21"],"tags":["hashtag","number","pound"]},
+"headphones":{"d":["M3 14L6 14C7.1 14 8 14.9 8 16L8 19C8 20.1 7.1 21 6 21L5 21C3.9 21 3 20.1 3 19L3 12C3 7.03 7.03 3 12 3C16.97 3 21 7.03 21 12L21 19C21 20.1 20.1 21 19 21L18 21C16.9 21 16 20.1 16 19L16 16C16 14.9 16.9 14 18 14L21 14"],"tags":["music","audio","sound"]},
+"heart":{"d":["M2 9.5C2 7.22 3.4 5.18 5.53 4.36C7.66 3.55 10.07 4.13 11.59 5.82C11.7 5.94 11.84 6 12 6C12.16 6 12.3 5.94 12.41 5.82C13.93 4.12 16.34 3.53 18.47 4.35C20.61 5.16 22.01 7.22 22 9.5C22 11.79 20.5 13.5 19 15L13.51 20.31C13.13 20.75 12.59 21 12.01 21C11.44 21 10.89 20.76 10.51 20.33L5 15C3.5 13.5 2 11.8 2 9.5"],"tags":["favorite","favourite","like","love","save","wishlist","reaction","health"]},
+"hexagon":{"d":["M21 16L21 8C21 7.29 20.62 6.63 20 6.27L13 2.27C12.38 1.91 11.62 1.91 11 2.27L4 6.27C3.38 6.63 3 7.29 3 8L3 16C3 16.71 3.38 17.37 4 17.73L11 21.73C11.62 22.09 12.38 22.09 13 21.73L20 17.73C20.62 17.37 21 16.71 21 16"],"tags":["shape","node.js","logo"]},
+"hospital":{"d":["M12 7L12 11","M14 21L14 18C14 16.9 13.1 16 12 16C10.9 16 10 16.9 10 18L10 21","M14 9L10 9","M18 11L20 11C21.1 11 22 11.9 22 13L22 19C22 20.1 21.1 21 20 21L4 21C2.9 21 2 20.1 2 19L2 10C2 8.9 2.9 8 4 8L6 8","M18 21L18 5C18 3.9 17.1 3 16 3L8 3C6.9 3 6 3.9 6 5L6 21"],"tags":["infirmary","sanatorium","healthcare","doctor","hospice","clinic","emergency room","ward"]},
+"hourglass":{"d":["M5 22L19 22","M5 2L19 2","M17 22L17 17.83C17 17.3 16.79 16.79 16.41 16.41L12 12L7.59 16.41C7.21 16.79 7 17.3 7 17.83L7 22","M7 2L7 6.17C7 6.7 7.21 7.21 7.59 7.59L12 12L16.41 7.59C16.79 7.21 17 6.7 17 6.17L17 2"],"tags":["clock","time","hour","minute","second","timestamp","timer","duration"]},
+"house":{"d":["M15 21L15 13C15 12.45 14.55 12 14 12L10 12C9.45 12 9 12.45 9 13L9 21","M3 10C3 9.41 3.26 8.85 3.71 8.47L10.71 2.47C11.45 1.84 12.55 1.84 13.29 2.47L20.29 8.47C20.74 8.85 21 9.41 21 10L21 19C21 20.1 20.1 21 19 21L5 21C3.9 21 3 20.1 3 19Z"],"tags":["home","living","building","residence","architecture","homepage"]},
+"i-beam":{"d":["M5 3L19 3L19 6L14 6L14 18L19 18L19 21L5 21L5 18L10 18L10 6L5 6Z"],"tags":["steel","section","girder","own"]},
+"image":{"d":["M5 3L19 3C20.1 3 21 3.9 21 5L21 19C21 20.1 20.1 21 19 21L5 21C3.9 21 3 20.1 3 19L3 5C3 3.9 3.9 3 5 3Z","M7 9C7 10.1 7.9 11 9 11C10.1 11 11 10.1 11 9C11 7.9 10.1 7 9 7C7.9 7 7 7.9 7 9Z","M21 15L17.91 11.91C17.13 11.13 15.87 11.13 15.09 11.91L6 21"],"tags":["picture","photo"]},
+"inbox":{"d":["M22 12L16 12L14 15L10 15L8 12L2 12","M5.45 5.11L2 12L2 18C2 19.1 2.9 20 4 20L20 20C21.1 20 22 19.1 22 18L22 12L18.55 5.11C18.21 4.43 17.52 4 16.76 4L7.24 4C6.48 4 5.79 4.43 5.45 5.11"],"tags":["email"]},
+"infinity":{"d":["M6 16C11 16 13 8 18 8C20.21 8 22 9.79 22 12C22 14.21 20.21 16 18 16C13 16 11 8 6 8C3.79 8 2 9.79 2 12C2 14.21 3.79 16 6 16"],"tags":["unlimited","forever","loop","math","ci/cd","cicd","devops","pipeline"]},
+"info":{"d":["M2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2C6.48 2 2 6.48 2 12Z","M12 16L12 12","M12 8L12.01 8"],"tags":["alphabet","character","text","font","typography","about","advice","clue"]},
+"joint":{"d":["M2 9L10 9L10 16L2 16Z","M14 9L22 9L22 16L14 16Z","M7 12.5L17 12.5","M12 3L12 6","M12 19L12 21"],"tags":["expansion joint","dowel","slab","own"]},
+"key":{"d":["M2 21L11.6 11.4","M7.5 15.5L9.8 17.8C10.18 18.19 10.18 18.81 9.8 19.2L7.7 21.3C7.31 21.68 6.69 21.68 6.3 21.3L4 19","M10 7.5C10 10.54 12.46 13 15.5 13C18.54 13 21 10.54 21 7.5C21 4.46 18.54 2 15.5 2C12.46 2 10 4.46 10 7.5Z"],"tags":["key","password","security","secure","keychain","key ring","access","credentials"]},
+"languages":{"d":["M5 8L11 14","M4 14L10 8L12 5","M2 5L14 5","M7 2L8 2","M22 22L17 12L12 22","M14 18L20 18"],"tags":["alphabet","character","text","font","typography","translate"]},
+"laptop":{"d":["M18 5C19.1 5 20 5.9 20 7L20 15.53C20 15.84 20.07 16.14 20.21 16.42L21.28 18.55C21.44 18.86 21.42 19.23 21.24 19.53C21.05 19.82 20.73 20 20.38 20L3.62 20C3.27 20 2.95 19.82 2.76 19.53C2.58 19.23 2.56 18.86 2.72 18.55L3.79 16.42C3.93 16.14 4 15.84 4 15.53L4 7C4 5.9 4.9 5 6 5Z","M20.05 15.99L3.95 15.99"],"tags":["computer","screen","remote"]},
+"layers":{"d":["M12.83 2.18C12.3 1.94 11.7 1.94 11.17 2.18L2.6 6.08C2.24 6.24 2 6.6 2 7C2 7.39 2.24 7.75 2.6 7.91L11.18 11.82C11.71 12.06 12.31 12.06 12.84 11.82L21.42 7.92C21.78 7.76 22.02 7.4 22.02 7C22.02 6.61 21.78 6.25 21.42 6.09Z","M2 12C2 12.39 2.23 12.75 2.58 12.91L11.18 16.82C11.7 17.06 12.31 17.06 12.83 16.82L21.41 12.92C21.77 12.76 22 12.4 22 12","M2 17C2 17.39 2.23 17.75 2.58 17.91L11.18 21.82C11.7 22.06 12.31 22.06 12.83 21.82L21.41 17.92C21.77 17.76 22 17.4 22 17"],"tags":["stack","pile","pages","sheets","paperwork","copies","copy"]},
+"layout-grid":{"d":["M4 3L9 3C9.55 3 10 3.45 10 4L10 9C10 9.55 9.55 10 9 10L4 10C3.45 10 3 9.55 3 9L3 4C3 3.45 3.45 3 4 3Z","M15 3L20 3C20.55 3 21 3.45 21 4L21 9C21 9.55 20.55 10 20 10L15 10C14.45 10 14 9.55 14 9L14 4C14 3.45 14.45 3 15 3Z","M15 14L20 14C20.55 14 21 14.45 21 15L21 20C21 20.55 20.55 21 20 21L15 21C14.45 21 14 20.55 14 20L14 15C14 14.45 14.45 14 15 14Z","M4 14L9 14C9.55 14 10 14.45 10 15L10 20C10 20.55 9.55 21 9 21L4 21C3.45 21 3 20.55 3 20L3 15C3 14.45 3.45 14 4 14Z"],"tags":["app","home","start","apps","menu","block","applications","collection"]},
+"leaf":{"d":["M11 20C16.52 20 21 15.52 21 10C21 7.54 20.65 5.08 19.96 2.72C19.85 2.36 19.55 2.09 19.18 2.02C18.81 1.95 18.43 2.09 18.21 2.39C15.83 5.5 13 5.5 9.8 6.1C6.21 6.71 3.69 9.97 4 13.6C4.32 17.23 7.36 20.01 11 20","M2 21C2 19.05 3.14 17.27 4.91 16.46C7.61 15.21 8.35 15.24 11 13"],"tags":["sustainability","nature","energy","plant","autumn"]},
+"leak":{"d":["M2 5L10 5L10 10L2 10Z","M14 5L22 5L22 10L14 10Z","M12 12.5C12 12.5 9.4 15.7 9.4 17.5C9.4 18.94 10.56 20.1 12 20.1C13.44 20.1 14.6 18.94 14.6 17.5C14.6 15.7 12 12.5 12 12.5Z","M12 4L12 9"],"tags":["joint","water","drip","own"]},
+"letter-text":{"d":["M8 2L8 6","M12 2L12 6","M16 2L16 6","M6 4L18 4C19.1 4 20 4.9 20 6L20 20C20 21.1 19.1 22 18 22L6 22C4.9 22 4 21.1 4 20L4 6C4 4.9 4.9 4 6 4Z","M8 10L14 10","M8 14L16 14","M8 18L13 18"],"tags":["text","typography","typesetting","formatting","writing","lines","paragraph","notebook"]},
+"library":{"d":["M16 6L20 20","M12 6L12 20","M8 8L8 20","M4 4L4 20"],"tags":["books","reading","written","authors","stories","fiction","novels","information"]},
+"life-buoy":{"d":["M2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2C6.48 2 2 6.48 2 12Z","M4.93 4.93L9.17 9.17","M14.83 9.17L19.07 4.93","M14.83 14.83L19.07 19.07","M9.17 14.83L4.93 19.07","M8 12C8 14.21 9.79 16 12 16C14.21 16 16 14.21 16 12C16 9.79 14.21 8 12 8C9.79 8 8 9.79 8 12Z"],"tags":["preserver","life belt","lifesaver","help","rescue","ship","ring","raft"]},
+"lightbulb":{"d":["M15 14C15.2 13 15.7 12.3 16.5 11.5C17.5 10.6 18 9.3 18 8C18 4.69 15.31 2 12 2C8.69 2 6 4.69 6 8C6 9 6.2 10.2 7.5 11.5C8.2 12.2 8.8 13 9 14","M9 18L15 18","M10 22L14 22"],"tags":["idea","bright","lights","suggest","suggestion"]},
+"link":{"d":["M11 6L12.5 4.5C13.94 3.16 16.03 2.78 17.84 3.54C19.66 4.29 20.86 6.04 20.91 8.01C20.92 9.31 20.41 10.57 19.5 11.5L18 13","M13 18L11.5 19.5C10.06 20.84 7.97 21.22 6.16 20.46C4.34 19.71 3.14 17.96 3.09 15.99C3.08 14.69 3.59 13.43 4.5 12.5L6 11","M9 15L15 9"],"tags":["chain","url","www","http","https","website","hyperlink","web address"]},
+"list":{"d":["M3 5L3.01 5","M3 12L3.01 12","M3 19L3.01 19","M8 5L21 5","M8 12L21 12","M8 19L21 19"],"tags":["text","typography","typesetting","formatting","writing","lines","paragraph","options"]},
+"list-checks":{"d":["M13 5L21 5","M13 12L21 12","M13 19L21 19","M3 17L5 19L9 15","M3 7L5 9L9 5"],"tags":["text","typography","typesetting","formatting","writing","lines","paragraph","checkmark"]},
+"list-ordered":{"d":["M11 5L21 5","M11 12L21 12","M11 19L21 19","M4 4L5 4L5 9","M4 9L6 9","M6.5 20L3.4 20C3.4 19 6 18.07 6 16.5C6 15.88 5.62 15.33 5.05 15.1C4.47 14.88 3.82 15.03 3.4 15.48"],"tags":["text","typography","typesetting","formatting","writing","lines","paragraph","digit"]},
+"lock":{"d":["M5 11L19 11C20.1 11 21 11.9 21 13L21 20C21 21.1 20.1 22 19 22L5 22C3.9 22 3 21.1 3 20L3 13C3 11.9 3.9 11 5 11Z","M7 11L7 7C7 4.24 9.24 2 12 2C14.76 2 17 4.24 17 7L17 11"],"tags":["lock","padlock","private","privacy","protection","password","secure","security"]},
+"lock-open":{"d":["M5 11L19 11C20.1 11 21 11.9 21 13L21 20C21 21.1 20.1 22 19 22L5 22C3.9 22 3 21.1 3 20L3 13C3 11.9 3.9 11 5 11Z","M7 11L7 7C7 4.43 8.94 2.28 11.5 2.02C14.05 1.76 16.39 3.48 16.9 6"],"tags":["lock","padlock","private","privacy","protection","password","secure","security"]},
+"magnet":{"d":["M12 15L16 19","M2.35 10.65C1.88 11.12 1.88 11.88 2.35 12.35L4.65 14.65C5.12 15.12 5.88 15.12 6.35 14.65L12.38 8.62C13.21 7.79 14.55 7.79 15.38 8.62C16.21 9.45 16.21 10.79 15.38 11.62L9.35 17.65C8.88 18.12 8.88 18.88 9.35 19.35L11.65 21.65C12.12 22.12 12.88 22.12 13.35 21.65L19.72 15.28C22.75 12.24 22.75 7.32 19.72 4.28C16.68 1.24 11.75 1.24 8.72 4.28Z","M5 8L9 12"],"tags":["horseshoe","lock","science","snap"]},
+"mail":{"d":["M22 7L13.01 12.73C12.39 13.09 11.62 13.09 11 12.73L2 7","M4 4L20 4C21.1 4 22 4.9 22 6L22 18C22 19.1 21.1 20 20 20L4 20C2.9 20 2 19.1 2 18L2 6C2 4.9 2.9 4 4 4Z"],"tags":["email","message","letter","unread"]},
+"map":{"d":["M14.11 5.55C14.67 5.83 15.33 5.83 15.89 5.55L19.55 3.72C19.86 3.57 20.23 3.58 20.53 3.77C20.82 3.95 21 4.27 21 4.62L21 17.38C21 17.76 20.79 18.11 20.45 18.28L15.89 20.55C15.33 20.84 14.67 20.84 14.11 20.55L9.89 18.45C9.33 18.17 8.67 18.17 8.11 18.45L4.45 20.28C4.14 20.43 3.77 20.42 3.47 20.23C3.18 20.05 3 19.73 3 19.38L3 6.62C3 6.24 3.21 5.89 3.55 5.72L8.11 3.45C8.67 3.17 9.33 3.17 9.89 3.45Z","M15 5.76L15 20.76","M9 3.24L9 18.24"],"tags":["location","navigation","travel"]},
+"map-pin":{"d":["M20 10C20 14.99 14.46 20.19 12.6 21.8C12.25 22.07 11.75 22.07 11.4 21.8C9.54 20.19 4 14.99 4 10C4 5.58 7.58 2 12 2C16.42 2 20 5.58 20 10","M9 10C9 11.66 10.34 13 12 13C13.66 13 15 11.66 15 10C15 8.34 13.66 7 12 7C10.34 7 9 8.34 9 10Z"],"tags":["location","waypoint","marker","drop"]},
+"merge":{"d":["M8 6L12 2L16 6","M12 2L12 12.3C12.01 13.38 11.59 14.41 10.83 15.17L4 22","M20 22L15 17"],"tags":["combine","join","unite"]},
+"message-circle":{"d":["M2.99 16.34C3.14 16.71 3.17 17.12 3.09 17.51L2.02 20.8C1.95 21.14 2.06 21.49 2.31 21.73C2.57 21.97 2.92 22.06 3.26 21.97L6.67 20.97C7.04 20.9 7.42 20.93 7.77 21.06C12.18 23.12 17.43 21.71 20.21 17.71C22.99 13.72 22.49 8.31 19.03 4.89C15.57 1.47 10.15 1.04 6.19 3.86C2.23 6.69 0.88 11.96 2.99 16.34"],"tags":["comment","chat","conversation","dialog","feedback","speech bubble"]},
+"message-square":{"d":["M22 17C22 18.1 21.1 19 20 19L6.83 19C6.3 19 5.79 19.21 5.41 19.59L3.21 21.79C3.01 21.99 2.7 22.05 2.44 21.94C2.17 21.83 2 21.57 2 21.29L2 5C2 3.9 2.9 3 4 3L20 3C21.1 3 22 3.9 22 5Z"],"tags":["comment","chat","conversation","dialog","feedback","speech bubble"]},
+"messages-square":{"d":["M16 10C16 11.1 15.1 12 14 12L6.83 12C6.3 12 5.79 12.21 5.41 12.59L3.21 14.79C3.01 14.99 2.7 15.05 2.44 14.94C2.17 14.83 2 14.57 2 14.29L2 4C2 2.9 2.9 2 4 2L14 2C15.1 2 16 2.9 16 4Z","M20 9C21.1 9 22 9.9 22 11L22 21.29C22 21.57 21.83 21.83 21.56 21.94C21.3 22.05 20.99 21.99 20.79 21.79L18.59 19.59C18.21 19.21 17.7 19 17.17 19L10 19C8.9 19 8 18.1 8 17L8 16"],"tags":["comment","chat","conversation","dialog","feedback","speech bubbles","copy","multiple"]},
+"mic":{"d":["M12 19L12 22","M19 10L19 12C19 15.87 15.87 19 12 19C8.13 19 5 15.87 5 12L5 10","M12 2L12 2C13.66 2 15 3.34 15 5L15 12C15 13.66 13.66 15 12 15L12 15C10.34 15 9 13.66 9 12L9 5C9 3.34 10.34 2 12 2Z"],"tags":["record","sound","listen","radio","podcast","microphone"]},
+"microscope":{"d":["M6 18L14 18","M3 22L21 22","M14 22C17.87 22 21 18.87 21 15C21 11.13 17.87 8 14 8L13 8","M9 14L11 14","M9 12C7.9 12 7 11.1 7 10L7 6L13 6L13 10C13 11.1 12.1 12 11 12Z","M12 6L12 3C12 2.45 11.55 2 11 2L9 2C8.45 2 8 2.45 8 3L8 6"],"tags":["medical","education","science","imaging","research"]},
+"milestone":{"d":["M12 13L12 21","M12 3L12 6","M18.17 6C18.7 6 19.21 6.21 19.59 6.59L21.65 8.65C21.87 8.87 22 9.18 22 9.5C22 9.82 21.87 10.13 21.65 10.35L19.59 12.41C19.21 12.79 18.7 13 18.17 13L4 13C3.45 13 3 12.55 3 12L3 7C3 6.45 3.45 6 4 6Z"],"tags":["signpost","direction","right","east","forward","version control","waypoint"]},
+"minus":{"d":["M5 12L19 12"],"tags":["minus","remove","delete","cancel","erase","subtract","reduce","clear"]},
+"monitor":{"d":["M4 3L20 3C21.1 3 22 3.9 22 5L22 15C22 16.1 21.1 17 20 17L4 17C2.9 17 2 16.1 2 15L2 5C2 3.9 2.9 3 4 3Z","M8 21L16 21","M12 17L12 21"],"tags":["tv","computer","desktop","screen","display","external display","screen sharing","virtual machine"]},
+"moon":{"d":["M20.98 12.49C20.72 17.32 16.68 21.09 11.84 21C6.99 20.91 3.09 17.01 3 12.16C2.91 7.32 6.67 3.28 11.51 3.01C11.92 2.99 12.13 3.47 11.91 3.82C10.43 6.19 10.78 9.26 12.76 11.24C14.73 13.22 17.81 13.57 20.18 12.09C20.53 11.87 21.01 12.08 20.98 12.49"],"tags":["dark","night"]},
+"mountain":{"d":["M9.89 2.55C9.73 2.22 9.39 2.01 9.01 2C8.64 2 8.29 2.2 8.12 2.53L8.06 2.67L2.06 19.67C1.95 19.97 2 20.31 2.18 20.58C2.37 20.84 2.68 21 3 21L21 21C21.33 21 21.63 20.84 21.82 20.58C22 20.31 22.05 19.97 21.94 19.66L16.94 5.66C16.82 5.32 16.53 5.08 16.17 5.01C15.81 4.95 15.45 5.09 15.22 5.37L14.02 7.36C13.83 7.67 13.49 7.86 13.12 7.85C12.76 7.83 12.43 7.62 12.26 7.29Z"],"tags":["climb","hike","rock","peak","summit","terrain","elevation","altitude"]},
+"move":{"d":["M12 2L12 22","M15 19L12 22L9 19","M19 9L22 12L19 15","M2 12L22 12","M5 9L2 12L5 15","M9 5L12 2L15 5"],"tags":["arrows"]},
+"music":{"d":["M11.65 22L18 22C19.1 22 20 21.1 20 20L20 8C20 7.36 19.75 6.75 19.29 6.29L15.71 2.71C15.25 2.25 14.64 2 14 2L6 2C4.9 2 4 2.9 4 4L4 14.35","M14 2L14 7C14 7.55 14.45 8 15 8L20 8","M8 20L8 13L11 14.47","M4 20C4 21.1 4.9 22 6 22C7.1 22 8 21.1 8 20C8 18.9 7.1 18 6 18C4.9 18 4 18.9 4 20Z"],"tags":["document","audio","sound","noise","track","digital","recording","playback"]},
+"network":{"d":["M17 16L21 16C21.55 16 22 16.45 22 17L22 21C22 21.55 21.55 22 21 22L17 22C16.45 22 16 21.55 16 21L16 17C16 16.45 16.45 16 17 16Z","M3 16L7 16C7.55 16 8 16.45 8 17L8 21C8 21.55 7.55 22 7 22L3 22C2.45 22 2 21.55 2 21L2 17C2 16.45 2.45 16 3 16Z","M10 2L14 2C14.55 2 15 2.45 15 3L15 7C15 7.55 14.55 8 14 8L10 8C9.45 8 9 7.55 9 7L9 3C9 2.45 9.45 2 10 2Z","M5 16L5 13C5 12.45 5.45 12 6 12L18 12C18.55 12 19 12.45 19 13L19 16","M12 12L12 8"],"tags":["network","nodes","edges","links","connections","relationships","structure","topology"]},
+"neural-net":{"d":["M5 6C4.01 6 3.2 6.81 3.21 7.8C3.21 8.8 4.01 9.6 5 9.6C6 9.6 6.8 8.8 6.8 7.8C6.81 6.81 6 6 5.01 6","M5 14.5C4.01 14.5 3.2 15.31 3.21 16.3C3.21 17.3 4.01 18.1 5 18.1C6 18.1 6.8 17.3 6.8 16.3C6.81 15.31 6 14.5 5.01 14.5","M12 2.5C11.01 2.5 10.2 3.31 10.21 4.3C10.21 5.3 11.01 6.1 12 6.1C13 6.1 13.8 5.3 13.8 4.3C13.81 3.31 13 2.5 12.01 2.5","M12 10.2C11.01 10.2 10.2 11.01 10.21 12C10.21 13 11.01 13.8 12 13.8C13 13.8 13.8 13 13.8 12C13.81 11.01 13 10.2 12.01 10.2","M12 18C11.01 18 10.2 18.81 10.21 19.8C10.21 20.8 11.01 21.6 12 21.6C13 21.6 13.8 20.8 13.8 19.8C13.81 18.81 13 18 12.01 18","M19 10.2C18.01 10.2 17.2 11.01 17.21 12C17.21 13 18.01 13.8 19.01 13.8C20 13.8 20.8 13 20.8 12C20.81 11.01 20 10.2 19.01 10.2","M6.7 7L10.3 4.9","M6.7 8.6L10.3 11.2","M6.7 15.6L10.3 12.8","M6.7 17.1L10.3 19","M13.7 5.2L17.5 10.6","M13.8 12L17.2 12","M13.7 18.8L17.6 13.5"],"tags":["layers","model","deep learning","own"]},
+"newspaper":{"d":["M15 18L10 18","M18 14L10 14","M4 22L20 22C21.1 22 22 21.1 22 20L22 4C22 2.9 21.1 2 20 2L8 2C6.9 2 6 2.9 6 4L6 20C6 21.1 5.1 22 4 22C2.9 22 2 21.1 2 20L2 11C2 9.9 2.9 9 4 9L6 9","M11 6L17 6C17.55 6 18 6.45 18 7L18 9C18 9.55 17.55 10 17 10L11 10C10.45 10 10 9.55 10 9L10 7C10 6.45 10.45 6 11 6Z"],"tags":["text","typography","typesetting","formatting","writing","lines","paragraph","news"]},
+"notebook":{"d":["M2 6L6 6","M2 10L6 10","M2 14L6 14","M2 18L6 18","M6 2L18 2C19.1 2 20 2.9 20 4L20 20C20 21.1 19.1 22 18 22L6 22C4.9 22 4 21.1 4 20L4 4C4 2.9 4.9 2 6 2Z","M16 2L16 22"],"tags":["notepad","notes","stationery","sketchbook","moleskine","closure","strap","band"]},
+"package":{"d":["M11 21.73C11.62 22.09 12.38 22.09 13 21.73L20 17.73C20.62 17.37 21 16.71 21 16L21 8C21 7.29 20.62 6.63 20 6.27L13 2.27C12.38 1.91 11.62 1.91 11 2.27L4 6.27C3.38 6.63 3 7.29 3 8L3 16C3 16.71 3.38 17.37 4 17.73Z","M12 22L12 12","M3.29 7L12 12L20.71 7","M7.5 4.27L16.5 9.42"],"tags":["box","container","storage","sealed","delivery","undelivered","unopened","packed"]},
+"palette":{"d":["M12 22C6.48 22 2 17.52 2 12C2 6.48 6.48 2 12 2C17.52 2 22 6.03 22 11C22 13.76 19.76 16 17 16L14.75 16C14.09 16 13.48 16.37 13.18 16.97C12.89 17.56 12.95 18.27 13.35 18.8L13.65 19.2C14.05 19.73 14.11 20.44 13.82 21.03C13.52 21.63 12.91 22 12.25 22Z","M13 6.5C13 6.78 13.22 7 13.5 7C13.78 7 14 6.78 14 6.5C14 6.22 13.78 6 13.5 6C13.22 6 13 6.22 13 6.5Z","M17 10.5C17 10.78 17.22 11 17.5 11C17.78 11 18 10.78 18 10.5C18 10.22 17.78 10 17.5 10C17.22 10 17 10.22 17 10.5Z","M6 12.5C6 12.78 6.22 13 6.5 13C6.78 13 7 12.78 7 12.5C7 12.22 6.78 12 6.5 12C6.22 12 6 12.22 6 12.5Z","M8 7.5C8 7.78 8.22 8 8.5 8C8.78 8 9 7.78 9 7.5C9 7.22 8.78 7 8.5 7C8.22 7 8 7.22 8 7.5Z"],"tags":["colors","colours","theme","scheme","paint","watercolor","watercolour","artist"]},
+"pause":{"d":["M15 3L18 3C18.55 3 19 3.45 19 4L19 20C19 20.55 18.55 21 18 21L15 21C14.45 21 14 20.55 14 20L14 4C14 3.45 14.45 3 15 3Z","M6 3L9 3C9.55 3 10 3.45 10 4L10 20C10 20.55 9.55 21 9 21L6 21C5.45 21 5 20.55 5 20L5 4C5 3.45 5.45 3 6 3Z"],"tags":["suspend","hold","halt","wait","freeze","stop","break","interruption"]},
+"pavement":{"d":["M2 8L12 4L22 8L12 12Z","M2 12L12 16L22 12","M2 16L12 20L22 16"],"tags":["layers","road structure","asphalt","own"]},
+"pen-tool":{"d":["M18 13L17.35 8.26C17.13 6.73 16.06 5.46 14.59 5L5.43 2.1C4.72 1.87 3.94 2.06 3.41 2.59L2.59 3.41C2.06 3.94 1.87 4.72 2.1 5.43L5 14.59C5.46 16.06 6.73 17.13 8.26 17.35L13 18","M18.65 12.35C19.12 11.88 19.88 11.88 20.35 12.35L21.65 13.65C22.12 14.12 22.12 14.88 21.65 15.35L15.35 21.65C14.88 22.12 14.12 22.12 13.65 21.65L12.35 20.35C11.88 19.88 11.88 19.12 12.35 18.65Z","M3 3L9.59 9.59","M9 11C9 12.1 9.9 13 11 13C12.1 13 13 12.1 13 11C13 9.9 12.1 9 11 9C9.9 9 9 9.9 9 11Z"],"tags":["vector","drawing","path"]},
+"pencil":{"d":["M21.17 6.81C22.27 5.71 22.28 3.93 21.17 2.83C20.07 1.72 18.29 1.72 17.19 2.83L3.84 16.17C3.61 16.41 3.44 16.69 3.34 17L2.02 21.36C1.97 21.53 2.02 21.72 2.15 21.85C2.28 21.98 2.47 22.03 2.64 21.98L7 20.66C7.31 20.56 7.6 20.39 7.83 20.16Z","M15 5L19 9"],"tags":["edit","modify","update","revise","amend","create","change","write"]},
+"percent":{"d":["M19 5L5 19","M4 6.5C4 7.88 5.12 9 6.5 9C7.88 9 9 7.88 9 6.5C9 5.12 7.88 4 6.5 4C5.12 4 4 5.12 4 6.5Z","M15 17.5C15 18.88 16.12 20 17.5 20C18.88 20 20 18.88 20 17.5C20 16.12 18.88 15 17.5 15C16.12 15 15 16.12 15 17.5Z"],"tags":["discount","sale","offer","deal","markdown","savings","reduction","rate"]},
+"person-standing":{"d":["M12 8L12 14","M15 21L14.42 19.27C13.81 17.43 13 15.66 12 14C11 15.66 10.19 17.43 9.58 19.27L9 21","M7 13C7 13 9.41 8 12 8C14.59 8 17 13 17 13","M11 4C11 4.55 11.45 5 12 5C12.55 5 13 4.55 13 4C13 3.45 12.55 3 12 3C11.45 3 11 3.45 11 4Z"],"tags":["people","human","body","stick figure","upright","posture","stance","idle"]},
+"pickaxe":{"d":["M14 13L5.62 21.38C4.79 22.21 3.45 22.21 2.62 21.38C1.79 20.55 1.79 19.21 2.62 18.38L11 10","M15.97 4.03C12.98 2.13 9.34 1.53 5.9 2.37C4.5 2.72 4.81 4.53 6.18 4.97C8.27 5.65 10.24 6.67 12 8","M16 12C17.32 13.76 18.35 15.73 19.03 17.82C19.47 19.19 21.29 19.5 21.63 18.1C22.47 14.67 21.88 11.05 20 8.07","M18.35 3.35C17.88 2.88 17.12 2.88 16.65 3.35L11.35 8.65C10.88 9.12 10.88 9.88 11.35 10.35L13.65 12.65C14.12 13.12 14.88 13.12 15.35 12.65L20.65 7.35C21.12 6.88 21.12 6.12 20.65 5.65Z"],"tags":["mining","mine","land worker","extraction","labor","construction","progress","advancement"]},
+"pill":{"d":["M10.5 20.5L20.5 10.5C21.77 9.25 22.28 7.42 21.82 5.7C21.37 3.98 20.02 2.63 18.3 2.18C16.58 1.72 14.75 2.23 13.5 3.5L3.5 13.5C2.23 14.75 1.72 16.58 2.18 18.3C2.63 20.02 3.98 21.37 5.7 21.82C7.42 22.28 9.25 21.77 10.5 20.5","M8.5 8.5L15.5 15.5"],"tags":["medicine","medication","drug","prescription","tablet","pharmacy","sick","illness"]},
+"plane":{"d":["M17.8 19.2L16 11L19.5 7.5C21 6 21.5 4 21 3C20 2.5 18 3 16.5 4.5L13 8L4.8 6.2C4.3 6.1 3.9 6.3 3.7 6.7L3.4 7.2C3.2 7.7 3.3 8.2 3.7 8.5L9 12L7 15L4 15L3 16L6 18L8 21L9 20L9 17L12 15L15.5 20.3C15.8 20.7 16.3 20.8 16.8 20.6L17.3 20.4C17.7 20.1 17.9 19.7 17.8 19.2"],"tags":["plane","trip","airplane"]},
+"play":{"d":["M5 5C5 4.28 5.38 3.62 6 3.27C6.62 2.91 7.39 2.91 8.01 3.27L20 10.27C20.62 10.63 21 11.29 21 12C21 12.71 20.62 13.37 20.01 13.73L8.01 20.73C7.39 21.09 6.62 21.09 6 20.73C5.38 20.38 5 19.72 5 19Z"],"tags":["start","run","running","execute","launch","resume","preview","begin"]},
+"plug":{"d":["M12 22L12 17","M15 8L15 2","M17 8C17.55 8 18 8.45 18 9L18 13C18 15.21 16.21 17 14 17L10 17C7.79 17 6 15.21 6 13L6 9C6 8.45 6.45 8 7 8Z","M9 8L9 2"],"tags":["electricity","energy","electronics","socket","outlet","power","voltage","current"]},
+"plus":{"d":["M5 12L19 12","M12 5L12 19"],"tags":["plus","add","new","create","+","increase","increment","extra"]},
+"power":{"d":["M12 2L12 12","M18.4 6.6C21.91 10.11 21.91 15.8 18.41 19.31C14.91 22.83 9.22 22.85 5.7 19.35C2.17 15.86 2.14 10.17 5.63 6.64"],"tags":["on","off","device","switch","toggle","binary","boolean","reboot"]},
+"printer":{"d":["M6 18L4 18C2.9 18 2 17.1 2 16L2 11C2 9.9 2.9 9 4 9L20 9C21.1 9 22 9.9 22 11L22 16C22 17.1 21.1 18 20 18L18 18","M6 9L6 3C6 2.45 6.45 2 7 2L17 2C17.55 2 18 2.45 18 3L18 9","M7 14L17 14C17.55 14 18 14.45 18 15L18 21C18 21.55 17.55 22 17 22L7 22C6.45 22 6 21.55 6 21L6 15C6 14.45 6.45 14 7 14Z"],"tags":["fax","office","device"]},
+"puzzle":{"d":["M15.39 4.39C15.65 4.65 16.02 4.74 16.37 4.65C16.72 4.55 16.99 4.27 17.07 3.92C17.36 2.72 18.47 1.91 19.7 2.01C20.92 2.1 21.9 3.08 21.99 4.3C22.09 5.53 21.28 6.64 20.08 6.93C19.73 7.02 19.45 7.28 19.35 7.63C19.26 7.98 19.35 8.36 19.61 8.61L21.29 10.29C21.75 10.75 22 11.36 22 12C22 12.64 21.75 13.25 21.29 13.71L19.61 15.39C19.35 15.65 18.98 15.74 18.63 15.65C18.28 15.55 18.01 15.27 17.93 14.92C17.64 13.72 16.53 12.91 15.3 13.01C14.08 13.1 13.1 14.08 13.01 15.3C12.91 16.53 13.72 17.64 14.92 17.93C15.27 18.02 15.55 18.28 15.65 18.63C15.74 18.98 15.65 19.36 15.39 19.61L13.71 21.29C13.25 21.75 12.64 22 12 22C11.36 22 10.75 21.75 10.29 21.29L8.61 19.61C8.35 19.35 7.98 19.26 7.63 19.35C7.28 19.45 7.01 19.73 6.93 20.08C6.64 21.28 5.53 22.09 4.3 21.99C3.08 21.9 2.1 20.92 2.01 19.7C1.91 18.47 2.72 17.36 3.92 17.07C4.27 16.98 4.55 16.72 4.65 16.37C4.74 16.02 4.65 15.64 4.39 15.39L2.71 13.71C2.25 13.25 2 12.64 2 12C2 11.36 2.25 10.75 2.71 10.29L4.39 8.61C4.65 8.35 5.02 8.26 5.37 8.35C5.72 8.45 5.99 8.73 6.07 9.08C6.36 10.28 7.47 11.09 8.7 10.99C9.92 10.9 10.9 9.92 10.99 8.7C11.09 7.47 10.28 6.36 9.08 6.07C8.73 5.98 8.45 5.72 8.35 5.37C8.26 5.02 8.35 4.64 8.61 4.39L10.29 2.71C10.75 2.25 11.36 2 12 2C12.64 2 13.25 2.25 13.71 2.71Z"],"tags":["component","module","part","piece"]},
+"pyramid":{"d":["M2.5 16.88C2.26 16.74 2.09 16.51 2.03 16.23C1.97 15.96 2.02 15.68 2.18 15.45L11.18 2.43C11.37 2.16 11.67 2 12 2C12.33 2 12.63 2.16 12.82 2.43L21.82 15.44C21.98 15.67 22.04 15.96 21.98 16.23C21.92 16.5 21.74 16.74 21.5 16.88L12.99 21.74C12.38 22.09 11.62 22.09 11.01 21.74Z","M12 2L12 22"],"tags":["prism","triangle","triangular","hierarchy","structure","geometry","ancient","egyptian"]},
+"quote":{"d":["M16 3C14.9 3 14 3.9 14 5L14 11C14 12.1 14.9 13 16 13C16.55 13 17 13.45 17 14L17 15C17 16.1 16.1 17 15 17C14.45 17 14 17.45 14 18L14 20C14 20.55 14.45 21 15 21C18.31 21 21 18.31 21 15L21 5C21 3.9 20.1 3 19 3Z","M5 3C3.9 3 3 3.9 3 5L3 11C3 12.1 3.9 13 5 13C5.55 13 6 13.45 6 14L6 15C6 16.1 5.1 17 4 17C3.45 17 3 17.45 3 18L3 20C3 20.55 3.45 21 4 21C7.31 21 10 18.31 10 15L10 5C10 3.9 9.1 3 8 3Z"],"tags":["quotation"]},
+"rebar":{"d":["M3 5L21 5L21 19L3 19Z","M7 9.5C6.17 9.5 5.5 10.18 5.51 11C5.51 11.83 6.18 12.5 7 12.5C7.83 12.5 8.5 11.83 8.5 11C8.51 10.18 7.84 9.5 7.01 9.5","M12 13C11.17 13 10.5 13.68 10.51 14.5C10.51 15.33 11.18 16 12 16C12.83 16 13.5 15.33 13.5 14.5C13.51 13.68 12.84 13 12.01 13","M17 9.5C16.17 9.5 15.5 10.18 15.51 11C15.51 11.83 16.18 12.5 17.01 12.5C17.83 12.5 18.5 11.83 18.5 11C18.51 10.18 17.84 9.5 17.01 9.5"],"tags":["reinforced concrete","section","own"]},
+"receipt":{"d":["M12 17L12 7","M16 8L10 8C8.9 8 8 8.9 8 10C8 11.1 8.9 12 10 12L14 12C15.1 12 16 12.9 16 14C16 15.1 15.1 16 14 16L8 16","M4 3C4 2.45 4.45 2 5 2C5.25 2 5.49 2.07 5.7 2.2L6.63 2.8C7.06 3.07 7.61 3.07 8.03 2.8L8.97 2.2C9.39 1.93 9.94 1.93 10.37 2.2L11.3 2.8C11.73 3.07 12.27 3.07 12.7 2.8L13.63 2.2C14.06 1.93 14.61 1.93 15.03 2.2L15.97 2.8C16.39 3.07 16.94 3.07 17.37 2.8L18.3 2.2C18.51 2.07 18.75 2 19 2C19.55 2 20 2.45 20 3L20 21C20 21.55 19.55 22 19 22C18.75 22 18.51 21.93 18.3 21.8L17.37 21.2C16.94 20.93 16.39 20.93 15.97 21.2L15.03 21.8C14.61 22.07 14.06 22.07 13.63 21.8L12.7 21.2C12.27 20.93 11.73 20.93 11.3 21.2L10.37 21.8C9.94 22.07 9.39 22.07 8.97 21.8L8.03 21.2C7.61 20.93 7.06 20.93 6.63 21.2L5.7 21.8C5.49 21.93 5.25 22 5 22C4.45 22 4 21.55 4 21Z"],"tags":["bill","voucher","slip","check","counterfoil","currency","dollar","usd"]},
+"recycle":{"d":["M7 19L4.82 19C4.17 19 3.58 18.67 3.24 18.12C2.93 17.57 2.92 16.89 3.24 16.34L7.2 9.5","M11 19L19.2 19C19.84 19 20.43 18.66 20.76 18.11C21.08 17.56 21.08 16.88 20.76 16.34L19.53 14.21","M14 16L11 19L14 22","M8.29 13.6L7.2 9.5L3.1 10.6","M9.34 5.81L10.44 3.92C10.76 3.36 11.34 3.01 11.98 3C12.62 3 13.21 3.34 13.53 3.89L17.47 10.73","M13.38 9.63L17.47 10.73L18.57 6.63"],"tags":["sustainability","salvage","arrows"]},
+"refresh-cw":{"d":["M3 12C3 7.03 7.03 3 12 3C14.52 3.01 16.93 3.99 18.74 5.74L21 8","M21 3L21 8L16 8","M21 12C21 16.97 16.97 21 12 21C9.48 20.99 7.07 20.01 5.26 18.26L3 16","M8 16L3 16L3 21"],"tags":["synchronize","synchronise","refresh","reload","update","reconnect","retry","renew"]},
+"regex":{"d":["M17 3L17 13","M12.67 5.5L21.33 10.5","M12.67 10.5L21.33 5.5","M5 15L7 15C8.1 15 9 15.9 9 17L9 19C9 20.1 8.1 21 7 21L5 21C3.9 21 3 20.1 3 19L3 17C3 15.9 3.9 15 5 15Z"],"tags":["search","text","code"]},
+"repeat":{"d":["M17 2L21 6L17 10","M3 11L3 10C3 7.79 4.79 6 7 6L21 6","M7 22L3 18L7 14","M21 13L21 14C21 16.21 19.21 18 17 18L3 18"],"tags":["loop","arrows"]},
+"road":{"d":["M12 17L12 21","M12 5L12 3","M12 9L12 12","M2.08 18.45C1.9 19.05 2.02 19.7 2.4 20.2C2.78 20.71 3.37 21 4 21L20 21C20.63 21 21.22 20.71 21.6 20.2C21.98 19.7 22.1 19.05 21.92 18.45L17.92 4.45C17.68 3.59 16.89 3 16 3L8 3C7.11 3 6.32 3.59 6.08 4.45Z"],"tags":["road","street","highway","route","path","transport","traffic","drive"]},
+"rocket":{"d":["M12 15L12 20C12 20 15.03 19.45 16 18C17.08 16.38 16 13 16 13","M4.5 16.5C3 17.76 2.5 21.5 2.5 21.5C2.5 21.5 6.24 21 7.5 19.5C8.21 18.66 8.2 17.37 7.41 16.59C6.61 15.82 5.35 15.78 4.5 16.5","M9 12C9.53 10.62 10.2 9.3 11 8.05C13.37 4.26 17.53 1.97 22 2C22 4.72 21.22 9.5 16 13C14.74 13.8 13.4 14.47 12 15Z","M9 12L4 12C4 12 4.55 8.97 6 8C7.62 6.92 11 8.05 11 8.05"],"tags":["release","boost","launch","space","version","deploy","deployment"]},
+"rotate-ccw":{"d":["M3 12C3 16.97 7.03 21 12 21C16.97 21 21 16.97 21 12C21 7.03 16.97 3 12 3C9.48 3.01 7.07 3.99 5.26 5.74L3 8","M3 3L3 8L8 8"],"tags":["arrow","left","counter-clockwise","restart","reload","rerun","refresh","backup"]},
+"route":{"d":["M9 5L17.5 5C19.43 5 21 6.57 21 8.5C21 10.43 19.43 12 17.5 12L6.5 12C4.57 12 3 13.57 3 15.5C3 17.43 4.57 19 6.5 19L15 19","M15 19C15 20.66 16.34 22 18 22C19.66 22 21 20.66 21 19C21 17.34 19.66 16 18 16C16.34 16 15 17.34 15 19Z","M3 5C3 6.66 4.34 8 6 8C7.66 8 9 6.66 9 5C9 3.34 7.66 2 6 2C4.34 2 3 3.34 3 5Z"],"tags":["path","journey","planner","points","stops","stations","direction","right"]},
+"ruler":{"d":["M21.3 15.3C21.75 15.75 22.01 16.36 22.01 17C22.01 17.64 21.75 18.25 21.3 18.7L18.7 21.3C18.25 21.75 17.64 22.01 17 22.01C16.36 22.01 15.75 21.75 15.3 21.3L2.7 8.7C1.76 7.76 1.76 6.24 2.7 5.3L5.3 2.7C6.24 1.76 7.76 1.76 8.7 2.7Z","M14.5 12.5L16.5 10.5","M11.5 9.5L13.5 7.5","M8.5 6.5L10.5 4.5","M17.5 15.5L19.5 13.5"],"tags":["measurements","centimeters","cm","millimeters","mm","metre","foot","feet"]},
+"scale":{"d":["M12 3L12 21","M19 8L22 16C20.22 17.33 17.78 17.33 16 16ZL19 7","M3 7L4 7C6.79 7 9.54 6.31 12 5C14.46 6.31 17.21 7 20 7L21 7","M5 8L8 16C6.22 17.33 3.78 17.33 2 16ZL5 7","M7 21L17 21"],"tags":["balance","legal","license","right","rule","law","justice","weight"]},
+"scan-text":{"d":["M3 7L3 5C3 3.9 3.9 3 5 3L7 3","M17 3L19 3C20.1 3 21 3.9 21 5L21 7","M21 17L21 19C21 20.1 20.1 21 19 21L17 21","M7 21L5 21C3.9 21 3 20.1 3 19L3 17","M7 8L15 8","M7 12L17 12","M7 16L13 16"],"tags":["qr-code","barcode","checkout","augmented reality","ar","target","surveillance","camera"]},
+"scissors":{"d":["M3 6C3 7.66 4.34 9 6 9C7.66 9 9 7.66 9 6C9 4.34 7.66 3 6 3C4.34 3 3 4.34 3 6Z","M8.12 8.12L12 12","M20 4L8.12 15.88","M3 18C3 19.66 4.34 21 6 21C7.66 21 9 19.66 9 18C9 16.34 7.66 15 6 15C4.34 15 3 16.34 3 18Z","M14.8 14.8L20 20"],"tags":["cut","snip","chop","stationery","crafts"]},
+"scroll-text":{"d":["M15 12L10 12","M15 8L10 8","M19 17L19 5C19 3.9 18.1 3 17 3L4 3","M8 21L20 21C21.1 21 22 20.1 22 19L22 18C22 17.45 21.55 17 21 17L11 17C10.45 17 10 17.45 10 18L10 19C10 20.1 9.1 21 8 21C6.9 21 6 20.1 6 19L6 5C6 3.9 5.1 3 4 3C2.9 3 2 3.9 2 5L2 7C2 7.55 2.45 8 3 8L6 8"],"tags":["paper","log","scripture","document","notes","parchment","list","long"]},
+"search":{"d":["M21 21L16.66 16.66","M3 11C3 15.42 6.58 19 11 19C15.42 19 19 15.42 19 11C19 6.58 15.42 3 11 3C6.58 3 3 6.58 3 11Z"],"tags":["search","magnifier","scan","scanning","browsing","finding","find","lookup"]},
+"server":{"d":["M4 2L20 2C21.1 2 22 2.9 22 4L22 8C22 9.1 21.1 10 20 10L4 10C2.9 10 2 9.1 2 8L2 4C2 2.9 2.9 2 4 2Z","M4 14L20 14C21.1 14 22 14.9 22 16L22 20C22 21.1 21.1 22 20 22L4 22C2.9 22 2 21.1 2 20L2 16C2 14.9 2.9 14 4 14Z","M6 6L6.01 6","M6 18L6.01 18"],"tags":["cloud","storage"]},
+"settings":{"d":["M9.67 4.14C9.79 2.93 10.79 2.02 12 2.02C13.21 2.02 14.22 2.93 14.33 4.14C14.4 4.9 14.83 5.58 15.49 5.96C16.15 6.34 16.96 6.37 17.65 6.05C18.75 5.55 20.04 5.97 20.64 7.01C21.24 8.05 20.96 9.38 19.98 10.08C19.35 10.52 18.98 11.24 18.98 12C18.98 12.76 19.35 13.48 19.98 13.91C20.96 14.62 21.24 15.95 20.64 16.99C20.04 18.03 18.75 18.45 17.65 17.95C16.96 17.63 16.15 17.66 15.49 18.04C14.83 18.42 14.4 19.1 14.33 19.86C14.22 21.06 13.21 21.98 12 21.98C10.79 21.98 9.79 21.06 9.67 19.86C9.6 19.1 9.17 18.42 8.51 18.04C7.85 17.66 7.04 17.63 6.35 17.95C5.25 18.45 3.96 18.03 3.36 16.99C2.76 15.95 3.04 14.62 4.02 13.92C4.65 13.48 5.02 12.76 5.02 12C5.02 11.24 4.65 10.52 4.02 10.08C3.04 9.38 2.76 8.05 3.36 7.01C3.96 5.97 5.25 5.56 6.35 6.05C7.04 6.37 7.85 6.34 8.51 5.96C9.17 5.58 9.6 4.9 9.67 4.14","M9 12C9 13.66 10.34 15 12 15C13.66 15 15 13.66 15 12C15 10.34 13.66 9 12 9C10.34 9 9 10.34 9 12Z"],"tags":["cog","cogwheel","gear","pinion","sprocket","settings","configuration","preferences"]},
+"shapes":{"d":["M8.3 10C8.04 10.01 7.79 9.88 7.66 9.65C7.52 9.42 7.53 9.14 7.67 8.92L11.4 3C11.52 2.79 11.74 2.65 11.99 2.64C12.23 2.63 12.46 2.75 12.6 2.96L16.3 8.9C16.45 9.11 16.47 9.39 16.35 9.62C16.23 9.85 15.99 10 15.73 10Z","M4 14L9 14C9.55 14 10 14.45 10 15L10 20C10 20.55 9.55 21 9 21L4 21C3.45 21 3 20.55 3 20L3 15C3 14.45 3.45 14 4 14Z","M14 17.5C14 19.43 15.57 21 17.5 21C19.43 21 21 19.43 21 17.5C21 15.57 19.43 14 17.5 14C15.57 14 14 15.57 14 17.5Z"],"tags":["triangle","equilateral","square","circle","classification","different","collection","toy"]},
+"share-2":{"d":["M15 5C15 6.66 16.34 8 18 8C19.66 8 21 6.66 21 5C21 3.34 19.66 2 18 2C16.34 2 15 3.34 15 5Z","M3 12C3 13.66 4.34 15 6 15C7.66 15 9 13.66 9 12C9 10.34 7.66 9 6 9C4.34 9 3 10.34 3 12Z","M15 19C15 20.66 16.34 22 18 22C19.66 22 21 20.66 21 19C21 17.34 19.66 16 18 16C16.34 16 15 17.34 15 19Z","M8.59 13.51L15.42 17.49","M15.41 6.51L8.59 10.49"],"tags":["network","connections"]},
+"shield":{"d":["M20 13C20 18 16.5 20.5 12.34 21.95C12.12 22.02 11.89 22.02 11.67 21.94C7.5 20.5 4 18 4 13L4 6C4 5.45 4.45 5 5 5C7 5 9.5 3.8 11.24 2.28C11.68 1.91 12.32 1.91 12.76 2.28C14.51 3.81 17 5 19 5C19.55 5 20 5.45 20 6Z"],"tags":["shield","privacy","safeguard","security","cybersecurity","secure","safety","protection"]},
+"shield-alert":{"d":["M20 13C20 18 16.5 20.5 12.34 21.95C12.12 22.02 11.89 22.02 11.67 21.94C7.5 20.5 4 18 4 13L4 6C4 5.45 4.45 5 5 5C7 5 9.5 3.8 11.24 2.28C11.68 1.91 12.32 1.91 12.76 2.28C14.51 3.81 17 5 19 5C19.55 5 20 5.45 20 6Z","M12 8L12 12","M12 16L12.01 16"],"tags":["shield","privacy","safeguard","security","cybersecurity","secure","safety","protection"]},
+"shield-check":{"d":["M20 13C20 18 16.5 20.5 12.34 21.95C12.12 22.02 11.89 22.02 11.67 21.94C7.5 20.5 4 18 4 13L4 6C4 5.45 4.45 5 5 5C7 5 9.5 3.8 11.24 2.28C11.68 1.91 12.32 1.91 12.76 2.28C14.51 3.81 17 5 19 5C19.55 5 20 5.45 20 6Z","M9 12L11 14L15 10"],"tags":["shield","privacy","safeguard","security","cybersecurity","secure","safety","protection"]},
+"ship":{"d":["M12 2L12 4","M12 9.19L12 13","M19 12L19 6C19 4.9 18.1 4 17 4L7 4C5.9 4 5 4.9 5 6L5 12","M19.38 19C20.46 17.18 21.02 15.11 21 13L12.81 9.36C12.3 9.13 11.7 9.13 11.19 9.36L3 13C2.95 15.84 3.95 18.61 5.81 20.76","M2 20C2.6 20.5 3.2 21 4.5 21C7 21 7 19 9.5 19C10.8 19 11.4 19.5 12 20C12.6 20.5 13.2 21 14.5 21C17 21 17 19 19.5 19C20.8 19 21.4 19.5 22 20"],"tags":["boat","knots","nautical mile","maritime","sailing","yacht","cruise","ocean liner"]},
+"shopping-bag":{"d":["M16 10C16 12.21 14.21 14 12 14C9.79 14 8 12.21 8 10","M3.1 6.03L20.9 6.03","M3.4 5.47C3.14 5.81 3 6.23 3 6.67L3 20C3 21.1 3.9 22 5 22L19 22C20.1 22 21 21.1 21 20L21 6.67C21 6.23 20.86 5.81 20.6 5.47L18.6 2.8C18.22 2.3 17.63 2 17 2L7 2C6.37 2 5.78 2.3 5.4 2.8Z"],"tags":["ecommerce","cart","purchase","store"]},
+"shopping-cart":{"d":["M2.05 2.05L3.15 2.02C3.64 2.01 4.07 2.35 4.16 2.84L6.85 17.18C6.94 17.66 7.35 18 7.83 18L18 18","M4.56 5L21 5C21.3 5 21.58 5.13 21.78 5.37C21.97 5.6 22.04 5.91 21.98 6.2L20.95 12.43C20.75 13.36 19.91 14.02 18.96 14L6.25 14","M16 20C16 21.1 16.9 22 18 22C19.1 22 20 21.1 20 20C20 18.9 19.1 18 18 18C16.9 18 16 18.9 16 20Z","M6 20C6 21.1 6.9 22 8 22C9.1 22 10 21.1 10 20C10 18.9 9.1 18 8 18C6.9 18 6 18.9 6 20Z"],"tags":["trolley","cart","basket","e-commerce","store","purchase","products","items"]},
+"shovel":{"d":["M21.56 4.56C21.84 4.84 22 5.22 22 5.62C22 6.02 21.84 6.4 21.56 6.68L21.09 7.15C19.91 8.3 18.04 8.28 16.88 7.12C16.32 6.56 16 5.8 16 5C16 4.2 16.32 3.44 16.88 2.88L17.32 2.44C17.9 1.85 18.85 1.85 19.44 2.44Z","M3 22C2.45 22 2 21.55 2 21L2 17.41C2 17.15 2.11 16.89 2.29 16.71L5.65 13.35C6.12 12.88 6.88 12.88 7.35 13.35L10.65 16.65C11.12 17.12 11.12 17.88 10.65 18.35L7.29 21.71C7.11 21.89 6.85 22 6.59 22Z","M9 15L16.88 7.12"],"tags":["dig","spade","treasure"]},
+"shuffle":{"d":["M18 14L22 18L18 22","M18 2L22 6L18 10","M2 18L3.97 18C5.29 18.01 6.52 17.37 7.27 16.3L12.73 7.7C13.48 6.63 14.71 5.99 16.03 6L22 6","M2 6L3.97 6C5.49 5.99 6.89 6.84 7.57 8.2","M22 18L15.96 18C14.63 17.99 13.39 17.31 12.66 16.2L12.3 15.75"],"tags":["music","random","reorder"]},
+"sigma":{"d":["M18 7L18 5C18 4.45 17.55 4 17 4L6.5 4C6.31 4 6.14 4.11 6.05 4.28C5.97 4.45 5.99 4.65 6.1 4.8L10.6 10.8C11.13 11.51 11.13 12.49 10.6 13.2L6.1 19.2C5.99 19.35 5.97 19.55 6.05 19.72C6.14 19.89 6.31 20 6.5 20L17 20C17.55 20 18 19.55 18 19L18 17"],"tags":["alphabet","character","text","font","typography","sum","calculate","formula"]},
+"signpost":{"d":["M12 13L12 21","M12 3L12 6","M2.35 10.35C2.13 10.13 2 9.82 2 9.5C2 9.18 2.13 8.87 2.35 8.65L4.41 6.59C4.79 6.21 5.3 6 5.83 6L18.17 6C18.7 6 19.21 6.21 19.59 6.59L21.65 8.65C21.87 8.87 22 9.18 22 9.5C22 9.82 21.87 10.13 21.65 10.35L19.59 12.41C19.21 12.79 18.7 13 18.17 13L5.83 13C5.3 13 4.79 12.79 4.41 12.41Z"],"tags":["navigation","direction","arrow","wayfinding","guide","location","pointer","route"]},
+"sliders-horizontal":{"d":["M10 5L3 5","M12 19L3 19","M14 3L14 7","M16 17L16 21","M21 12L12 12","M21 19L16 19","M21 5L14 5","M8 10L8 14","M8 12L3 12"],"tags":["settings","filters","controls"]},
+"smartphone":{"d":["M8 2L16 2C17.1 2 18 2.9 18 4L18 20C18 21.1 17.1 22 16 22L8 22C6.9 22 6 21.1 6 20L6 4C6 2.9 6.9 2 8 2Z","M12 18L12.01 18"],"tags":["phone","cellphone","device","mobile","screen","display","touchscreen","portable"]},
+"snowflake":{"d":["M10 20L8.75 17.5L6 18","M10 4L8.75 6.5L6 6","M14 20L15.25 17.5L18 18","M14 4L15.25 6.5L18 6","M17 21L14 15L10 15","M17 3L14 9L15.5 12","M2 12L8.5 12L10 9","M20 10L18.5 12L20 14","M22 12L15.5 12L14 15","M4 10L5.5 12L4 14","M7 21L10 15L8.5 12","M7 3L10 9L14 9"],"tags":["cold","weather","freeze","snow","winter"]},
+"sparkles":{"d":["M11.02 2.81C11.11 2.34 11.52 2 12 2C12.48 2 12.89 2.34 12.98 2.81L14.03 8.37C14.19 9.18 14.82 9.81 15.63 9.97L21.19 11.02C21.66 11.11 22 11.52 22 12C22 12.48 21.66 12.89 21.19 12.98L15.63 14.03C14.82 14.19 14.19 14.82 14.03 15.63L12.98 21.19C12.89 21.66 12.48 22 12 22C11.52 22 11.11 21.66 11.02 21.19L9.97 15.63C9.81 14.82 9.18 14.19 8.37 14.03L2.81 12.98C2.34 12.89 2 12.48 2 12C2 11.52 2.34 11.11 2.81 11.02L8.37 9.97C9.18 9.81 9.81 9.18 9.97 8.37Z","M20 2L20 6","M22 4L18 4","M2 20C2 21.1 2.9 22 4 22C5.1 22 6 21.1 6 20C6 18.9 5.1 18 4 18C2.9 18 2 18.9 2 20Z"],"tags":["sparkle","magic","ai","stars","glitter","shimmer","twinkle","shine"]},
+"speech":{"d":["M8.8 20L8.8 15.9L10.7 16.1C11.84 16.04 12.77 15.14 12.86 14L12.86 8.3C12.88 5.3 10.46 2.86 7.46 2.84C4.46 2.83 2.01 5.25 2 8.25C2 11.05 2.66 11.3 3 12.8C3.23 13.7 3.24 14.65 3.03 15.56L2 20","M19.8 17.8C22.73 14.87 22.73 10.13 19.8 7.2","M17 15C17.66 14.34 18.03 13.44 18.03 12.51C18.02 11.57 17.64 10.68 16.98 10.02"],"tags":["disability","disabled","dda","human","accessibility","people","sound"]},
+"spell-check":{"d":["M20 15L14.5 20.5L12 18","M4 16L10 4L15.12 14.23","M6 12L14 12"],"tags":["alphabet","character","text","font","typography","checkmark","done","completed"]},
+"split":{"d":["M16 3L21 3L21 8","M8 3L3 3L3 8","M12 22L12 13.7C12.01 12.62 11.59 11.59 10.83 10.83L3 3","M15 9L21 3"],"tags":["break","disband","divide","separate","branch","disunite"]},
+"sprout":{"d":["M14 9.54L14 7C14 4.79 15.79 3 18 3L19.5 3C19.78 3 20 3.22 20 3.5L20 5C20 7.21 18.21 9 16 9C13.79 9 12 10.79 12 13C12 15 13 16 13 18C13 19.08 12.65 20.13 12 21","M4 9C5.52 7.86 7.54 7.68 9.24 8.53C10.93 9.37 12 11.11 12 13C10.48 14.14 8.46 14.32 6.76 13.47C5.07 12.63 4 10.89 4 9","M5 21L19 21"],"tags":["eco","green","growth","leaf","nature","plant","seed","spring"]},
+"square":{"d":["M5 3L19 3C20.1 3 21 3.9 21 5L21 19C21 20.1 20.1 21 19 21L5 21C3.9 21 3 20.1 3 19L3 5C3 3.9 3.9 3 5 3Z"],"tags":["stop","playback","music","audio","video","rectangle","aspect ratio","1:1"]},
+"star":{"d":["M11.53 2.29C11.61 2.11 11.8 2 12 2C12.2 2 12.39 2.11 12.47 2.29L14.79 6.97C15.09 7.6 15.69 8.03 16.38 8.13L21.55 8.89C21.75 8.92 21.91 9.06 21.97 9.25C22.04 9.44 21.98 9.65 21.84 9.79L18.1 13.43C17.6 13.92 17.37 14.62 17.49 15.31L18.38 20.45C18.41 20.65 18.33 20.85 18.16 20.97C18 21.09 17.78 21.11 17.6 21.01L12.99 18.58C12.37 18.26 11.63 18.26 11.01 18.58L6.4 21.01C6.22 21.1 6 21.09 5.84 20.97C5.67 20.85 5.59 20.65 5.63 20.45L6.51 15.31C6.63 14.62 6.4 13.92 5.9 13.43L2.16 9.79C2.01 9.65 1.96 9.44 2.02 9.25C2.09 9.06 2.25 8.92 2.45 8.89L7.62 8.13C8.31 8.03 8.91 7.6 9.22 6.97Z"],"tags":["starred","featured","favorite","favourite","save","wishlist","bookmark","highlight"]},
+"stethoscope":{"d":["M11 2L11 4","M5 2L5 4","M5 3L4 3C2.9 3 2 3.9 2 5L2 9C2 12.31 4.69 15 8 15C11.31 15 14 12.31 14 9L14 5C14 3.9 13.1 3 12 3L11 3","M8 15C8 18.31 10.69 21 14 21C17.31 21 20 18.31 20 15L20 12","M18 10C18 11.1 18.9 12 20 12C21.1 12 22 11.1 22 10C22 8.9 21.1 8 20 8C18.9 8 18 8.9 18 10Z"],"tags":["phonendoscope","medical","heart","lungs","sound","patient"]},
+"sticky-note":{"d":["M21 9C21 8.36 20.75 7.75 20.29 7.29L16.71 3.71C16.25 3.25 15.64 3 15 3L5 3C3.9 3 3 3.9 3 5L3 19C3 20.1 3.9 21 5 21L19 21C20.1 21 21 20.1 21 19Z","M15 3L15 8C15 8.55 15.45 9 16 9L21 9"],"tags":["post-it","comment","annotation","reaction","memo","reminder","todo","task"]},
+"sun":{"d":["M8 12C8 14.21 9.79 16 12 16C14.21 16 16 14.21 16 12C16 9.79 14.21 8 12 8C9.79 8 8 9.79 8 12Z","M12 2L12 4","M12 20L12 22","M4.93 4.93L6.34 6.34","M17.66 17.66L19.07 19.07","M2 12L4 12","M20 12L22 12","M6.34 17.66L4.93 19.07","M19.07 4.93L17.66 6.34"],"tags":["brightness","weather","light","summer"]},
+"syringe":{"d":["M18 2L22 6","M17 7L20 4","M19 9L8.7 19.3C7.7 20.3 6.2 20.3 5.3 19.3L4.7 18.7C3.7 17.7 3.7 16.2 4.7 15.3L15 5","M9 11L13 15","M5 19L2 22","M14 4L20 10"],"tags":["medicine","medical","needle","pump","plunger","nozzle","blood"]},
+"table":{"d":["M12 3L12 21","M5 3L19 3C20.1 3 21 3.9 21 5L21 19C21 20.1 20.1 21 19 21L5 21C3.9 21 3 20.1 3 19L3 5C3 3.9 3.9 3 5 3Z","M3 9L21 9","M3 15L21 15"],"tags":["spreadsheet","grid","csv","xls","xlsx","excel"]},
+"tablet":{"d":["M6 2L18 2C19.1 2 20 2.9 20 4L20 20C20 21.1 19.1 22 18 22L6 22C4.9 22 4 21.1 4 20L4 4C4 2.9 4.9 2 6 2Z","M12 18L12.01 18"],"tags":["device","mobile","screen","display","touchscreen","portable","responsive"]},
+"tag":{"d":["M12.59 2.59C12.21 2.21 11.7 2 11.17 2L4 2C2.9 2 2 2.9 2 4L2 11.17C2 11.7 2.21 12.21 2.59 12.59L11.29 21.29C12.24 22.23 13.76 22.23 14.71 21.29L21.29 14.71C22.23 13.76 22.23 12.24 21.29 11.29Z","M7 7.5C7 7.78 7.22 8 7.5 8C7.78 8 8 7.78 8 7.5C8 7.22 7.78 7 7.5 7C7.22 7 7 7.22 7 7.5Z"],"tags":["label","badge","ticket","mark","sell","selling","promotion","promo"]},
+"tags":{"d":["M13.17 2C13.7 2 14.21 2.21 14.59 2.59L21.3 9.3C21.75 9.75 22.01 10.36 22.01 11C22.01 11.64 21.75 12.25 21.3 12.7L16.7 17.3C16.25 17.75 15.64 18.01 15 18.01C14.36 18.01 13.75 17.75 13.3 17.3L6.59 10.59C6.21 10.21 6 9.7 6 9.17L6 3C6 2.45 6.45 2 7 2Z","M2 7L2 13.17C2 13.7 2.21 14.21 2.59 14.59L9.3 21.3C10.16 22.16 11.53 22.25 12.49 21.49","M10 6.5C10 6.78 10.22 7 10.5 7C10.78 7 11 6.78 11 6.5C11 6.22 10.78 6 10.5 6C10.22 6 10 6.22 10 6.5Z"],"tags":["labels","badges","tickets","marks","copy","multiple"]},
+"target":{"d":["M2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2C6.48 2 2 6.48 2 12Z","M6 12C6 15.31 8.69 18 12 18C15.31 18 18 15.31 18 12C18 8.69 15.31 6 12 6C8.69 6 6 8.69 6 12Z","M10 12C10 13.1 10.9 14 12 14C13.1 14 14 13.1 14 12C14 10.9 13.1 10 12 10C10.9 10 10 10.9 10 12Z"],"tags":["logo","bullseye","deadline","projects","overview","work","productivity","result"]},
+"telescope":{"d":["M10.06 12.49L3.88 13.81C3.39 13.92 2.89 13.61 2.78 13.11L2.24 10.96C2.11 10.42 2.41 9.87 2.93 9.69L16.43 5.25","M13.56 11.75L17.89 10.82","M16 21L12.89 14.79","M16.48 5.94C16.22 4.87 16.87 3.78 17.94 3.52L19.03 3.24C19.57 3.11 20.11 3.43 20.24 3.97L21.76 10.03C21.89 10.57 21.57 11.11 21.03 11.24L19.94 11.51C18.87 11.78 17.78 11.13 17.51 10.06Z","M6.16 8.63L7.27 13.09","M8 21L11.11 14.79","M10 13C10 14.1 10.9 15 12 15C13.1 15 14 14.1 14 13C14 11.9 13.1 11 12 11C10.9 11 10 11.9 10 13Z"],"tags":["astronomy","space","discovery","exploration","explore","vision","perspective","focus"]},
+"terminal":{"d":["M12 19L20 19","M4 17L10 11L4 5"],"tags":["coding","programming","development","developer","dev","code","command line","prompt"]},
+"test-tube":{"d":["M14.5 2L14.5 19.5C14.5 20.9 13.4 22 12 22C10.6 22 9.5 20.9 9.5 19.5L9.5 2","M8.5 2L15.5 2","M14.5 16L9.5 16"],"tags":["tube","vial","phial","flask","ampoule","ampule","lab","chemistry"]},
+"text-cursor":{"d":["M17 22L16 22C13.79 22 12 20.21 12 18L12 6C12 3.79 13.79 2 16 2L17 2","M7 22L8 22C10.21 22 12 20.21 12 18","M7 2L8 2C10.21 2 12 3.79 12 6"],"tags":["select","caret","type","typing","write","writing","edit","insert"]},
+"text-search":{"d":["M21 5L3 5","M10 12L3 12","M10 19L3 19","M14 15C14 16.66 15.34 18 17 18C18.66 18 20 16.66 20 15C20 13.34 18.66 12 17 12C15.34 12 14 13.34 14 15Z","M21 19L19.1 17.1"],"tags":["search","magnifier","scan","scanning","browsing","finding","find","lookup"]},
+"thermometer":{"d":["M14 4L14 14.54C15.57 15.45 16.33 17.29 15.86 19.04C15.4 20.79 13.81 22 12 22C10.19 22 8.6 20.79 8.14 19.04C7.67 17.29 8.43 15.45 10 14.54L10 4C10 2.9 10.9 2 12 2C13.1 2 14 2.9 14 4"],"tags":["temperature","celsius","fahrenheit","weather"]},
+"thumbs-down":{"d":["M9 18.12L10 14L4.17 14C3.54 14 2.95 13.7 2.57 13.2C2.19 12.7 2.07 12.04 2.25 11.44L4.58 3.44C4.83 2.59 5.61 2 6.5 2L20 2C21.1 2 22 2.9 22 4L22 12C22 13.1 21.1 14 20 14L17.24 14C16.48 14 15.79 14.43 15.45 15.11L12 22C11.04 21.99 10.15 21.54 9.56 20.78C8.98 20.03 8.77 19.05 9 18.12","M17 14L17 2"],"tags":["dislike","bad","emotion"]},
+"thumbs-up":{"d":["M15 5.88L14 10L19.83 10C20.46 10 21.05 10.3 21.43 10.8C21.81 11.3 21.93 11.96 21.75 12.56L19.42 20.56C19.17 21.41 18.39 22 17.5 22L4 22C2.9 22 2 21.1 2 20L2 12C2 10.9 2.9 10 4 10L6.76 10C7.52 10 8.21 9.57 8.55 8.89L12 2C12.96 2.01 13.85 2.46 14.44 3.22C15.02 3.97 15.23 4.95 15 5.88","M7 10L7 22"],"tags":["like","good","emotion","recommend","recommendation"]},
+"timer":{"d":["M10 2L14 2","M12 14L15 11","M4 14C4 18.42 7.58 22 12 22C16.42 22 20 18.42 20 14C20 9.58 16.42 6 12 6C7.58 6 4 9.58 4 14Z"],"tags":["clock","time","hour","minute","second","timestamp","timer","duration"]},
+"token":{"d":["M4 7L20 7C21.1 7 22 7.9 22 9L22 15C22 16.1 21.1 17 20 17L4 17C2.9 17 2 16.1 2 15L2 9C2 7.9 2.9 7 4 7Z","M7 12L17 12"],"tags":["word","chip","unit","own"]},
+"tower-control":{"d":["M18.2 12.27L20 6L4 6L5.8 12.27C5.92 12.7 6.31 12.99 6.75 13L17.25 13C17.7 13 18.09 12.7 18.21 12.27Z","M8 13L8 22","M16 22L16 13","M9 6L10 13","M15 6L14 13","M12 6L12 2","M13 2L11 2"],"tags":["airport","travel","tower","transportation","lighthouse"]},
+"traffic-cone":{"d":["M16.05 10.97C15.11 11.62 13.6 12 12 12C10.4 12 8.89 11.62 7.95 10.97","M16.92 14.05L21.4 16.09C21.77 16.25 22 16.61 22 17C22 17.4 21.77 17.76 21.4 17.92L12.83 21.82C12.3 22.06 11.7 22.06 11.17 21.82L2.6 17.91C2.23 17.75 2 17.39 2 16.99C2 16.6 2.23 16.24 2.6 16.08L7.08 14.04","M16.95 14.14C17.22 15.11 16.35 16.07 14.7 16.6C13.05 17.12 10.94 17.12 9.3 16.6C7.65 16.07 6.77 15.11 7.05 14.14L10.06 3.5C10.29 2.62 11.09 2 12 2C12.91 2 13.71 2.62 13.94 3.5Z","M9.19 6.57C10.89 7.14 13.11 7.14 14.8 6.57"],"tags":["roadworks","tarmac","safety","block"]},
+"train-front":{"d":["M8 3.1L8 7C8 9.21 9.79 11 12 11C14.21 11 16 9.21 16 7L16 3.1","M9 15L8 14","M15 15L16 14","M9 19C6.2 19 4 16.8 4 14L4 10C4 5.58 7.58 2 12 2C16.42 2 20 5.58 20 10L20 14C20 16.8 17.8 19 15 19Z","M8 19L6 22","M16 19L18 22"],"tags":["railway","metro","subway","underground","high-speed","bullet","fast","track"]},
+"trash-2":{"d":["M10 11L10 17","M14 11L14 17","M19 6L19 20C19 21.1 18.1 22 17 22L7 22C5.9 22 5 21.1 5 20L5 6","M3 6L21 6","M8 6L8 4C8 2.9 8.9 2 10 2L14 2C15.1 2 16 2.9 16 4L16 6"],"tags":["minus","remove","delete","cancel","erase","subtract","reduce","clear"]},
+"trees":{"d":["M10 10L10 10.2C11.35 10.72 12.14 12.13 11.87 13.56C11.6 14.98 10.35 16.01 8.9 16L5 16C3.57 15.96 2.36 14.92 2.12 13.51C1.87 12.1 2.66 10.71 4 10.2L4 10C4 8.34 5.34 7 7 7C8.66 7 10 8.34 10 10","M7 16L7 22","M13 19L13 22","M12 19L20.3 19C20.7 18.99 21.06 18.75 21.21 18.38C21.36 18.01 21.28 17.59 21 17.3L18 14L18.3 14C18.7 13.99 19.06 13.75 19.21 13.38C19.36 13.01 19.28 12.59 19 12.3L16 9L16.2 9C16.62 9.04 17.02 8.81 17.19 8.43C17.37 8.05 17.3 7.6 17 7.3L13 3L11.6 4.5"],"tags":["tree","forest","park","nature"]},
+"trending-down":{"d":["M16 17L22 17L22 11","M22 17L13.5 8.5L8.5 13.5L2 7"],"tags":["diagram","graph","visualization","data","analytics","analysis","statistics","presentation"]},
+"trending-up":{"d":["M16 7L22 7L22 13","M22 7L13.5 15.5L8.5 10.5L2 17"],"tags":["diagram","graph","visualization","data","analytics","analysis","statistics","presentation"]},
+"triangle":{"d":["M13.73 4C13.37 3.38 12.71 3 12 3C11.29 3 10.63 3.38 10.27 4L2.27 18C1.91 18.62 1.91 19.38 2.27 20C2.63 20.62 3.29 21 4 21L20 21C20.71 21 21.37 20.62 21.73 20C22.09 19.38 22.09 18.62 21.73 18Z"],"tags":["equilateral","delta","shape","pyramid","hierarchy"]},
+"triangle-alert":{"d":["M21.73 18L13.73 4C13.37 3.37 12.71 2.99 11.99 2.99C11.27 2.99 10.61 3.37 10.25 4L2.25 18C1.89 18.62 1.89 19.39 2.25 20.01C2.62 20.63 3.28 21.01 4 21L20 21C20.71 21 21.37 20.62 21.73 20C22.09 19.38 22.09 18.62 21.73 18","M12 9L12 13","M12 17L12.01 17"],"tags":["alert","warning","danger","caution","notice","error","risk","concern"]},
+"trophy":{"d":["M10 14.66L10 17C10 17.55 9.55 18 9 18C7.9 18 7 18.9 7 20L7 22","M14 14.66L14 17C14 17.55 14.45 18 15 18C16.1 18 17 18.9 17 20L17 22","M17.92 10L19.5 10C20.88 10 22 8.88 22 7.5L22 5C22 4.45 21.55 4 21 4L18 4","M4 22L20 22","M6 9C6 12.31 8.69 15 12 15C15.31 15 18 12.31 18 9L18 3C18 2.45 17.55 2 17 2L7 2C6.45 2 6 2.45 6 3Z","M6.08 10L4.5 10C3.12 10 2 8.88 2 7.5L2 5C2 4.45 2.45 4 3 4L6 4"],"tags":["prize","sports","winner","achievement","award","champion","celebration","victory"]},
+"truck":{"d":["M14 18L14 6C14 4.9 13.1 4 12 4L4 4C2.9 4 2 4.9 2 6L2 17C2 17.55 2.45 18 3 18L5 18","M15 18L9 18","M19 18L21 18C21.55 18 22 17.55 22 17L22 13.35C22 13.12 21.92 12.9 21.78 12.73L18.3 8.38C18.11 8.14 17.82 8 17.52 8L14 8","M15 18C15 19.1 15.9 20 17 20C18.1 20 19 19.1 19 18C19 16.9 18.1 16 17 16C15.9 16 15 16.9 15 18Z","M5 18C5 19.1 5.9 20 7 20C8.1 20 9 19.1 9 18C9 16.9 8.1 16 7 16C5.9 16 5 16.9 5 18Z"],"tags":["delivery","van","shipping","haulage","lorry"]},
+"truss":{"d":["M2 18L22 18","M6 8L18 8","M2 18L6 8L10 18L14 8","M10 18L14 8L18 8L22 18","M18 8L14 18"],"tags":["bridge","steel","structure","own"]},
+"type":{"d":["M12 4L12 20","M4 7L4 5C4 4.45 4.45 4 5 4L19 4C19.55 4 20 4.45 20 5L20 7","M9 20L15 20"],"tags":["alphabet","character","text","font","typography"]},
+"umbrella":{"d":["M12 13L12 20C12 21.1 12.9 22 14 22C15.1 22 16 21.1 16 20","M12 2L12 4","M20.99 13C21.31 13 21.61 12.86 21.8 12.61C21.99 12.36 22.05 12.03 21.96 11.73C20.8 7.18 16.7 4 12 4C7.3 4 3.21 7.18 2.04 11.73C1.95 12.03 2.01 12.35 2.2 12.6C2.39 12.85 2.69 13 3 13Z"],"tags":["rain","weather","insurance","coverage"]},
+"unlink":{"d":["M11.33 5.67L12.5 4.5C13.94 3.16 16.03 2.78 17.84 3.54C19.66 4.29 20.86 6.04 20.91 8.01C20.92 9.31 20.41 10.57 19.5 11.5L18.33 12.67","M13 18L11.5 19.5C10.06 20.84 7.97 21.22 6.16 20.46C4.34 19.71 3.14 17.96 3.09 15.99C3.08 14.69 3.59 13.43 4.5 12.5L6 11","M14.83 9.17L15 9","M2 2L22 22","M9 15L12 12"],"tags":["chain","url","www","http","https","website","hyperlink","web address"]},
+"upload":{"d":["M12 3L12 15","M17 8L12 3L7 8","M21 15L21 19C21 20.1 20.1 21 19 21L5 21C3.9 21 3 20.1 3 19L3 15"],"tags":["file"]},
+"user":{"d":["M19 21L19 19C19 16.79 17.21 15 15 15L9 15C6.79 15 5 16.79 5 19L5 21","M8 7C8 9.21 9.79 11 12 11C14.21 11 16 9.21 16 7C16 4.79 14.21 3 12 3C9.79 3 8 4.79 8 7Z"],"tags":["user","people","identity","individual","personal","person","account","contact"]},
+"user-check":{"d":["M16 11L18 13L22 9","M16 21L16 19C16 16.79 14.21 15 12 15L6 15C3.79 15 2 16.79 2 19L2 21","M5 7C5 9.21 6.79 11 9 11C11.21 11 13 9.21 13 7C13 4.79 11.21 3 9 3C6.79 3 5 4.79 5 7Z"],"tags":["user","people","identity","individual","personal","person","account","contact"]},
+"users":{"d":["M14 22L14 21C14 19.34 12.66 18 11 18L5 18C3.34 18 2 19.34 2 21L2 22","M22 16L22 15C22 13.34 20.66 12 19 12L15 12","M13 5C13 6.66 14.34 8 16 8C17.66 8 19 6.66 19 5C19 3.34 17.66 2 16 2C14.34 2 13 3.34 13 5Z","M5 11C5 12.66 6.34 14 8 14C9.66 14 11 12.66 11 11C11 9.34 9.66 8 8 8C6.34 8 5 9.34 5 11Z"],"tags":["user","people","identity","individual","personal","person","account","contact"]},
+"utensils":{"d":["M3 2L3 9C3 10.1 3.9 11 5 11L9 11C10.1 11 11 10.1 11 9L11 2","M7 2L7 22","M21 15L21 2C18.24 2 16 4.24 16 7L16 13C16 14.1 16.9 15 18 15ZM21 15L21 22"],"tags":["fork","knife","cutlery","flatware","tableware","silverware","food","restaurant"]},
+"vector":{"d":["M8 3L5 3L5 21L8 21","M16 3L19 3L19 21L16 21","M12 7.5C11.72 7.5 11.5 7.73 11.51 8C11.51 8.28 11.73 8.5 12 8.5C12.28 8.5 12.5 8.28 12.5 8C12.51 7.73 12.29 7.5 12.01 7.5","M12 11.5C11.72 11.5 11.5 11.73 11.51 12C11.51 12.28 11.73 12.5 12 12.5C12.28 12.5 12.5 12.28 12.5 12C12.51 11.73 12.29 11.5 12.01 11.5","M12 15.5C11.72 15.5 11.5 15.73 11.51 16C11.51 16.28 11.73 16.5 12 16.5C12.28 16.5 12.5 16.28 12.5 16C12.51 15.73 12.29 15.5 12.01 15.5"],"tags":["list of numbers","embedding","matrix","own"]},
+"video":{"d":["M16 13L21.22 16.48C21.38 16.58 21.57 16.59 21.74 16.51C21.9 16.42 22 16.25 22 16.07L22 7.87C22 7.69 21.9 7.53 21.75 7.44C21.59 7.35 21.4 7.35 21.25 7.44L16 10.5","M4 6L14 6C15.1 6 16 6.9 16 8L16 16C16 17.1 15.1 18 14 18L4 18C2.9 18 2 17.1 2 16L2 8C2 6.9 2.9 6 4 6Z"],"tags":["camera","movie","film","recording","motion picture","camcorder","reel"]},
+"volume-2":{"d":["M11 4.7C11 4.42 10.83 4.16 10.56 4.05C10.3 3.94 10 4 9.8 4.2L6.41 7.59C6.15 7.85 5.79 8 5.42 8L3 8C2.45 8 2 8.45 2 9L2 15C2 15.55 2.45 16 3 16L5.42 16C5.79 16 6.15 16.15 6.41 16.41L9.8 19.8C10 20 10.3 20.06 10.56 19.95C10.83 19.84 11 19.58 11 19.3Z","M16 9C17.33 10.78 17.33 13.22 16 15","M19.36 18.36C21.05 16.68 22 14.39 22 12C22 9.61 21.05 7.32 19.36 5.64"],"tags":["music","sound","mute","speaker"]},
+"wallet":{"d":["M19 7L19 4C19 3.45 18.55 3 18 3L5 3C3.9 3 3 3.9 3 5C3 6.1 3.9 7 5 7L20 7C20.55 7 21 7.45 21 8L21 12L18 12C16.9 12 16 12.9 16 14C16 15.1 16.9 16 18 16L21 16C21.55 16 22 15.55 22 15L22 13C22 12.45 21.55 12 21 12","M3 5L3 19C3 20.1 3.9 21 5 21L20 21C20.55 21 21 20.55 21 20L21 16"],"tags":["money","finance","pocket","budget"]},
+"wand-sparkles":{"d":["M21.64 3.64L20.36 2.36C20.13 2.13 19.82 2 19.5 2C19.18 2 18.87 2.13 18.64 2.36L2.36 18.64C2.13 18.87 2 19.18 2 19.5C2 19.82 2.13 20.13 2.36 20.36L3.64 21.64C3.87 21.87 4.18 22 4.5 22C4.82 22 5.13 21.87 5.36 21.64L21.64 5.36C21.87 5.13 22 4.82 22 4.5C22 4.18 21.87 3.87 21.64 3.64","M14 7L17 10","M5 6L5 10","M19 14L19 18","M10 2L10 4","M7 8L3 8","M21 16L17 16","M11 3L9 3"],"tags":["sparkle","magic","ai","stars","glitter","shimmer","twinkle","shine"]},
+"warehouse":{"d":["M18 21L18 10C18 9.45 17.55 9 17 9L7 9C6.45 9 6 9.45 6 10L6 21","M22 19C22 20.1 21.1 21 20 21L4 21C2.9 21 2 20.1 2 19L2 8C2 7.23 2.44 6.53 3.13 6.2L11.08 2.22C11.66 1.93 12.34 1.93 12.92 2.22L20.87 6.2C21.56 6.53 22 7.23 22 8Z","M6 13L18 13","M6 17L18 17"],"tags":["storage","storehouse","depot","depository","repository","stockroom","logistics","building"]},
+"waves":{"d":["M2 12C3.67 13.33 5.33 13.33 7 12C8.67 10.67 10.33 10.67 12 12C13.67 13.33 15.33 13.33 17 12C18.67 10.67 20.33 10.67 22 12","M2 19C3.67 20.33 5.33 20.33 7 19C8.67 17.67 10.33 17.67 12 19C13.67 20.33 15.33 20.33 17 19C18.67 17.67 20.33 17.67 22 19","M2 5C3.67 6.33 5.33 6.33 7 5C8.67 3.67 10.33 3.67 12 5C13.67 6.33 15.33 6.33 17 5C18.67 3.67 20.33 3.67 22 5"],"tags":["water","sea","sound","hertz","wavelength","vibrate","ocean","swimming"]},
+"weight":{"d":["M9 5C9 6.66 10.34 8 12 8C13.66 8 15 6.66 15 5C15 3.34 13.66 2 12 2C10.34 2 9 3.34 9 5Z","M6.5 8C5.61 8.01 4.83 8.6 4.59 9.46L2.1 18.5C1.95 19.09 2.07 19.72 2.44 20.21C2.81 20.7 3.39 20.99 4 21L20 21C20.63 21 21.22 20.71 21.59 20.21C21.97 19.71 22.09 19.06 21.93 18.46L19.4 9.5C19.17 8.62 18.39 8.01 17.48 8Z"],"tags":["mass","heavy","lead","metal","measure","geometry","scales","balance"]},
+"whole-word":{"d":["M4 12C4 13.66 5.34 15 7 15C8.66 15 10 13.66 10 12C10 10.34 8.66 9 7 9C5.34 9 4 10.34 4 12Z","M10 9L10 15","M14 12C14 13.66 15.34 15 17 15C18.66 15 20 13.66 20 12C20 10.34 18.66 9 17 9C15.34 9 14 10.34 14 12Z","M14 7L14 15","M22 17L22 18C22 18.5 21.5 19 21 19L3 19C2.5 19 2 18.5 2 18L2 17"],"tags":["alphabet","character","text","font","typography","selection","letters","characters"]},
+"wifi":{"d":["M12 20L12.01 20","M2 8.82C7.69 3.73 16.31 3.73 22 8.82","M5 12.86C8.89 9.05 15.11 9.05 19 12.86","M8.5 16.43C10.44 14.52 13.56 14.52 15.5 16.43"],"tags":["connection","signal","wireless","network"]},
+"wind":{"d":["M12.8 19.6C13.5 20.12 14.45 20.13 15.16 19.63C15.87 19.13 16.17 18.22 15.91 17.39C15.64 16.56 14.87 16 14 16L2 16","M17.5 8C18.21 7.06 19.47 6.74 20.54 7.23C21.61 7.72 22.19 8.88 21.94 10.03C21.69 11.18 20.68 12 19.5 12L2 12","M9.8 4.4C10.5 3.88 11.45 3.87 12.16 4.37C12.87 4.87 13.17 5.78 12.91 6.61C12.64 7.44 11.87 8 11 8L2 8"],"tags":["weather","air","blow"]},
+"word-bag":{"d":["M8.5 7C5 10 3.5 13 3.5 16.2C3.5 19.6 6 21 12 21C18 21 20.5 19.6 20.5 16.2C20.5 13 19 10 15.5 7","M8 7L16 7","M8.5 7L7 3L10 4.2L12 3L14 4.2L17 3L15.5 7","M8.5 13L12 13","M14.5 13L16 13","M8 16.5L10 16.5","M12.5 16.5L16 16.5"],"tags":["bag of words","sack","tokens","own"]},
+"workflow":{"d":["M5 3L9 3C10.1 3 11 3.9 11 5L11 9C11 10.1 10.1 11 9 11L5 11C3.9 11 3 10.1 3 9L3 5C3 3.9 3.9 3 5 3Z","M7 11L7 15C7 16.1 7.9 17 9 17L13 17","M15 13L19 13C20.1 13 21 13.9 21 15L21 19C21 20.1 20.1 21 19 21L15 21C13.9 21 13 20.1 13 19L13 15C13 13.9 13.9 13 15 13Z"],"tags":["network","nodes","edges","links","connections","relationships","structure","topology"]},
+"wrench":{"d":["M14.7 6.3C14.32 6.69 14.32 7.31 14.7 7.7L16.3 9.3C16.69 9.68 17.31 9.68 17.7 9.3L20.81 6.19C21.13 5.87 21.67 5.97 21.79 6.41C22.41 8.66 21.67 11.05 19.9 12.57C18.13 14.08 15.65 14.43 13.53 13.47L5.62 21.38C4.79 22.21 3.45 22.21 2.62 21.38C1.79 20.55 1.79 19.21 2.62 18.38L10.53 10.47C9.57 8.35 9.92 5.87 11.44 4.1C12.95 2.33 15.34 1.59 17.59 2.21C18.03 2.33 18.13 2.87 17.81 3.19Z"],"tags":["account","settings","spanner","diy","toolbox","build","construction"]},
+"x":{"d":["M18 6L6 18","M6 6L18 18"],"tags":["alphabet","character","text","font","typography","x","remove","delete"]},
+"zap":{"d":["M15.91 4C16.15 3.34 15.89 2.61 15.3 2.23C14.71 1.86 13.94 1.94 13.44 2.44L4.44 11.44C4.01 11.87 3.88 12.51 4.11 13.07C4.35 13.63 4.89 14 5.5 14L9.5 14C9.66 14 9.82 14.08 9.91 14.21C10 14.34 10.03 14.51 9.97 14.67L8.09 20C7.85 20.66 8.11 21.39 8.7 21.77C9.29 22.14 10.07 22.06 10.56 21.56L19.56 12.56C19.99 12.13 20.12 11.49 19.89 10.93C19.65 10.37 19.11 10 18.5 10L14.5 10C14.34 10 14.19 9.92 14.09 9.79C14 9.66 13.98 9.49 14.03 9.33Z"],"tags":["flash","camera","lightning","electricity","energy","power","quick","thunder"]}
+}
 '''
 
 # ================================================================================================
@@ -6466,6 +7639,71 @@ strokes: {hairline: 0.75, thin: 1, normal: 1.5, thick: 2, heavy: 3}
 opacity: {wash: 8, tint: 18, soft: 35, strong: 60}
 shape: {corner_radius: 8, shadow: false}
 spacing: {padding: 10, gap: 30}
+'''
+
+# ================================================================================================
+FILES['assets/themes/print_780.yaml'] = r'''# Print-first theme: draw on a 780-px-wide canvas (12-px margins -> content 12..768) and every
+# label lands at >= 9 pt when the figure is printed 6.5 in wide (thesis full width / journal
+# double column): 16 px x 468 pt / 780 px = 9.6 pt.  For a 3.5-in single column use ~420 px.
+# Navy / blue / gray carry the message; green and purple are optional accents for a 4th/5th category
+# (e.g. "gap" / "rejected" / "loop" in purple). Built in a 30-figure thesis batch (see EXAMPLES.md).
+colors:
+  primary: "#19355d"      # key shapes, emphasis fills (white text), main arrows
+  secondary: "#4276b0"    # highlighted path / winning value / second category
+  neutral: "#a4a4a4"      # context, rejected, frames
+  text: "#000000"
+  background: "#ffffff"
+  green: "#2e7b5a"        # accent category 3 (white text contrast >= 4.5)
+  purple: "#8a4f9e"       # accent category 4: gaps, OOD / null, loops, rejected-but-kept
+fonts:
+  sans:  { family: "Helvetica" }
+  serif: { family: "Times New Roman" }
+  mono:  { family: "Courier New" }
+default_font: sans
+sizes:
+  title: 20        # big words in tiles; never a figure title
+  heading: 17
+  body: 17
+  label: 16        # THE workhorse: every box label, axis tick, legend
+  small: 16        # same as label on purpose: nothing prints below 9 pt
+  equation: 30
+  eq_term: 20
+  eq_small: 20
+  kpi: 28          # headline numbers in result tiles
+line_height: 1.2
+strokes: { hairline: 0.75, thin: 1, normal: 1.5, thick: 2, heavy: 3 }
+opacity: { wash: 8, tint: 18, soft: 35, strong: 60 }
+shape:   { corner_radius: 8, shadow: false }
+spacing: { padding: 10, gap: 16 }
+'''
+
+# ================================================================================================
+FILES['assets/themes/tidytools.yaml'] = r'''# The shared look of the tidytools family (tidyfigs, tidyclips, tidyalgos, tidydrafts).
+# Ink carries the message, one accent per tool, amber marks the one thing to look at.
+# 780-px canvas = 6.5 in, like print_780. The same colours drive the logos (tools/brand.py) and the videos.
+colors:
+  primary: "#16263f"      # ink: text on paper, main shapes
+  secondary: "#2f6fd0"    # tidyfigs blue: second category, highlights
+  neutral: "#8a94a3"      # context, frames, muted notes
+  text: "#16263f"
+  background: "#ffffff"
+  paper: "#f7f5f0"        # warm panel background
+  figs: "#2f6fd0"
+  clips: "#de5b3a"
+  algos: "#12907a"
+  drafts: "#7556c9"
+  amber: "#eda323"        # one highlight per figure
+fonts:
+  sans:  { family: "Helvetica" }
+  serif: { family: "Times New Roman" }
+  mono:  { family: "Courier New" }
+default_font: sans
+sizes: { kpi: 30, title: 22, heading: 18, body: 16, label: 15, small: 13, equation: 24, eq_term: 18, eq_small: 15 }
+line_height: 1.2
+strokes: { hairline: 0.75, thin: 1, normal: 1.5, thick: 2.25, heavy: 3.5 }
+opacity: { wash: 9, tint: 18, soft: 35, strong: 60 }
+shape:   { corner_radius: 10, shadow: false }
+spacing: { padding: 12, gap: 24 }
 '''
 
 # ================================================================================================
@@ -6849,6 +8087,515 @@ def layout(d):
 
 if __name__ == "__main__":
     run(layout, (1408, 768), THEME, "04_complex_manifold")
+'''
+
+# ================================================================================================
+FILES['examples/05_blurry_jpeg.py'] = r'''#!/usr/bin/env python3
+"""
+From a blurry JPEG to an editable figure: a small flow chart about brewing coffee.
+
+make_source() draws the picture with Pillow only (nothing of this toolkit), shrinks it and saves it as a poor JPEG, like a screenshot from an
+old slide. layout() is the rebuild as native shapes with attached arrows. Both use the same positions, so this shows what image mode delivers and
+how compare.py scores it (0.98 here); it is not a test of how well an agent reads a picture.
+
+    python 05_blurry_jpeg.py --make-source coffee.jpg
+    python 05_blurry_jpeg.py --out coffee.drawio
+"""
+import sys
+from _common import run
+
+W, H = 800, 380
+INK, CREAM, BROWN, SAND, GREEN = "#3b2a20", "#fffaf3", "#8a5a36", "#f1dfc8", "#3f7d5a"
+
+
+def make_source(path):
+    from PIL import Image, ImageDraw, ImageFont
+    k = 3
+    im = Image.new("RGB", (W * k, H * k), CREAM); q = ImageDraw.Draw(im)
+    def font(size, bold=False):
+        for f in (("arialbd.ttf", "LiberationSans-Bold.ttf", "DejaVuSans-Bold.ttf") if bold else ("arial.ttf", "LiberationSans-Regular.ttf", "DejaVuSans.ttf")):
+            try: return ImageFont.truetype(f, size * k)
+            except OSError: pass
+        return ImageFont.load_default()
+    s = lambda *v: [a * k for a in v]
+    def words(x, y, t, size=17, bold=False, fill=INK): q.multiline_text(s(x, y), t, fill, font(size, bold), anchor="mm", align="center", spacing=4 * k)
+    def box(x, y, w, h, t, fill, color): q.rounded_rectangle(s(x, y, x + w, y + h), 12 * k, fill, BROWN, 2 * k); words(x + w / 2, y + h / 2, t, 18, True, color)
+    def arrow(*p):
+        q.line([a * k for xy in p for a in xy], INK, 3 * k, joint="curve"); (x0, y0), (x, y) = p[-2:]
+        dx, dy = (x > x0) - (x < x0), (y > y0) - (y < y0)
+        q.polygon(s(x, y, x - 11 * dx + 6 * dy, y - 11 * dy + 6 * dx, x - 11 * dx - 6 * dy, y - 11 * dy - 6 * dx), INK)
+    words(W / 2, 30, "How to find your perfect cup", 24, True)
+    box(40, 160, 130, 60, "Grind", BROWN, CREAM); box(230, 160, 130, 60, "Brew", BROWN, CREAM); box(630, 160, 130, 60, "Enjoy!", GREEN, CREAM)
+    box(415, 64, 140, 50, "Grind coarser", SAND, INK); box(415, 266, 140, 50, "Grind finer", SAND, INK)
+    q.polygon(s(485, 134, 560, 190, 485, 246, 410, 190), SAND, BROWN); q.line(s(485, 134, 560, 190, 485, 246, 410, 190, 485, 134), BROWN, 2 * k); words(485, 190, "Taste", 18, True)
+    arrow((170, 190), (228, 190)); arrow((360, 190), (408, 190)); arrow((560, 190), (628, 190)); arrow((485, 134), (485, 116)); arrow((485, 246), (485, 264))
+    arrow((415, 89), (105, 89), (105, 158)); arrow((415, 291), (105, 291), (105, 222))
+    words(594, 174, "good", 15); words(512, 124, "bitter", 15); words(509, 256, "sour", 15)
+    words(W / 2, 352, "Change one thing at a time: only the grind.", 16)
+    im.resize((W // 2, H // 2), Image.BILINEAR).save(path, quality=16)
+
+
+THEME = {"colors": {"primary": BROWN, "secondary": GREEN, "neutral": SAND, "text": INK, "background": CREAM},
+         "sizes": {"title": 24, "body": 18, "label": 16, "caption": 15}, "strokes": {"normal": 2, "thick": 3}, "shape": {"corner_radius": 12, "shadow": False}}
+
+SOFT = None       # opacity of the pale fill; other themes have a darker neutral (tools/make_docs_images.py)
+
+
+def layout(d):
+    d.background = "background"
+    d.text("**How to find your perfect cup**", 400, 30, size="title")
+    strong = dict(fill="primary", stroke="primary", color="background", rounded=True)
+    soft = dict(fill="neutral", fill_opacity=SOFT, stroke="primary", rounded=True)
+    d.rect(40, 160, 130, 60, "**Grind**", id="grind", **strong)
+    d.rect(230, 160, 130, 60, "**Brew**", id="brew", **strong)
+    d.shape("rhombus", 410, 134, 150, 112, "**Taste**", fill="neutral", fill_opacity=SOFT, stroke="primary", id="taste")
+    d.rect(630, 160, 130, 60, "**Enjoy!**", id="enjoy", **{**strong, "fill": "secondary"})
+    d.rect(415, 64, 140, 50, "**Grind coarser**", id="coarser", **soft)
+    d.rect(415, 266, 140, 50, "**Grind finer**", id="finer", **soft)
+    right, left, top, foot = (1, .5), (0, .5), (.5, 0), (.5, 1)
+    for a, b, out, into in (("grind", "brew", right, left), ("brew", "taste", right, left), ("taste", "enjoy", right, left), ("taste", "coarser", top, foot),
+                            ("taste", "finer", foot, top), ("coarser", "grind", left, top), ("finer", "grind", left, foot)):
+        d.edge([], src=a, tgt=b, exit=out, entry=into, sw="thick", route="orthogonal")
+    for t, x, y in (("good", 594, 174), ("bitter", 512, 124), ("sour", 509, 256)): d.text(t, x, y, size="caption")
+    d.text("Change one thing at a time: only the grind.", 400, 352, size="label")
+
+
+if __name__ == "__main__":
+    if "--make-source" in sys.argv:
+        make_source(sys.argv[sys.argv.index("--make-source") + 1])
+    else:
+        run(layout, (W, H), THEME, "05_blurry_jpeg")
+'''
+
+# ================================================================================================
+FILES['examples/G_infographic_pipeline.py'] = r'''"""Infographic redesign of a text-card pipeline figure (mode C, "redesign" fidelity).
+
+Before: 5 boxes of bullet text (parser names, file names, code names). After: illustrated source
+tiles -> six icon circles on a track -> database. One word per step, numbers only where they carry
+the method (< 3 sentences, cos >= 0.55, < 64 tokens). Every icon is drawn from primitives, so the
+previewer and draw.io match. Built on the print_780 theme (780 px wide -> 9.6 pt labels at 6.5 in).
+
+    python G_infographic_pipeline.py [--out pipeline.drawio]
+"""
+import argparse, os, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+from drawio_kit import Diagram
+from figlib import *
+THEME = os.path.join(HERE, "..", "assets", "themes", "print_780.yaml")
+ap = argparse.ArgumentParser(); ap.add_argument("--out", default="pipeline_infographic.drawio"); A = ap.parse_args()
+d = Diagram(780, 452, theme=THEME, math=True)
+BG = "background"
+def page(cx, cy, col, fill="background", w=34, h=44, lines=3, lc=None):
+    d.rect(cx - w / 2, cy - h / 2, w, h, fill=fill, stroke=col, sw="normal", rounded=3)
+    for i in range(lines):
+        y = cy - h / 2 + 12 + i * 9
+        d.line([(cx - w / 2 + 7, y), (cx + w / 2 - 7, y)], color=lc or col, sw="normal")
+def xmark(cx, cy, r, col):
+    d.line([(cx - r, cy - r), (cx + r, cy + r)], color=col, sw="thick")
+    d.line([(cx - r, cy + r), (cx + r, cy - r)], color=col, sw="thick")
+# ---------- row 1: sources and parsing
+def tile(x, hue, cap):
+    d.rect(x, 20, 104, 112, fill=hue, fill_opacity="wash", stroke="none", rounded=8)
+    d.text(cap, x + 52, 116, size="label")
+    return x + 52, 64
+# academic papers: stacked pages
+cx, cy = tile(12, "primary", "papers")
+for k in (2, 1, 0):
+    page(cx - 6 + k * 6, cy - 6 + k * 6, "primary")
+d.edge([(122, 76), (138, 76)], color="primary", sw="thick")
+# layout-aware: page with blocks
+cx, cy = tile(142, "primary", "layout blocks")
+d.rect(cx - 20, cy - 26, 40, 52, fill=BG, stroke="primary", sw="normal", rounded=3)
+d.rect(cx - 14, cy - 20, 28, 12, fill="primary", fill_opacity="soft", stroke="none")
+d.rect(cx - 14, cy - 4, 12, 22, fill="secondary", fill_opacity="soft", stroke="none")
+d.rect(cx + 2, cy - 4, 12, 22, fill="green", fill_opacity="soft", stroke="none")
+d.edge([(252, 76), (268, 76)], color="primary", sw="thick")
+# OCR fallback: magnifier on page
+cx, cy = tile(272, "primary", "OCR fallback")
+page(cx - 8, cy, "primary")
+d.rect(cx - 2, cy - 14, 26, 26, shape="ellipse", fill=BG, stroke="primary", sw="thick")
+d.line([(cx + 20, cy + 10), (cx + 30, cy + 22)], color="primary", sw="heavy")
+# industry manuals: single report
+cx, cy = tile(426, "secondary", "manuals")
+page(cx, cy, "secondary", w=40, h=52, lines=4)
+d.edge([(536, 76), (552, 76)], color="secondary", sw="thick")
+# tables out
+cx, cy = tile(556, "secondary", "tables out")
+for r in range(3):
+    for c in range(3):
+        d.rect(cx - 21 + c * 14, cy - 18 + r * 12, 14, 12, fill=BG, stroke="secondary", sw="thin")
+xmark(cx, cy - 2, 16, "purple")
+# images out
+cx, cy = tile(664, "secondary", "images out")
+d.rect(cx - 22, cy - 18, 44, 34, fill=BG, stroke="secondary", sw="normal", rounded=3)
+d.line([(cx - 18, cy + 12), (cx - 4, cy - 4), (cx + 6, cy + 6), (cx + 12, cy), (cx + 18, cy + 12)], color="secondary", sw="normal")
+d.dot(cx + 10, cy - 10, r=3, fill="secondary")
+xmark(cx, cy - 1, 16, "purple")
+# converge into track
+d.line([(194, 140), (194, 160)], color="primary", sw="thick")
+d.line([(608, 140), (608, 160), (56, 160)], color="secondary", sw="thick")
+d.line([(194, 160), (56, 160)], color="primary", sw="thick")
+d.edge([(56, 160), (56, 184)], color="primary", sw="thick")
+# ---------- row 2: six transforms on a track
+TY = 228; R = 40
+xs = [16 + R + i * ((748 - 2 * R) / 5) for i in range(6)]
+d.line([(xs[0], TY), (xs[-1], TY)], color="primary", sw="heavy")
+names = ["normalize", "heal", "filter", "dedupe", "merge", "threshold"]
+tags = ["", "", "< 3 sentences", "", "\\(\\cos\\geq 0.55\\)", "< 64 tokens"]
+for i, (cx, nm, tg) in enumerate(zip(xs, names, tags)):
+    d.rect(cx - R, TY - R, 2 * R, 2 * R, shape="ellipse", fill="primary", stroke=BG, sw="heavy")
+    d.text(f"**{nm}**", cx, TY + R + 16, size="label")
+    if tg:
+        d.text(tg, cx, TY + R + 38, size="label", color="secondary")
+    c, y = cx, TY
+    if i == 0:      # page with header/footer stripped
+        d.rect(c - 14, y - 20, 28, 40, fill="none", stroke=BG, sw="normal", rounded=2)
+        d.line([(c - 8, y - 4), (c + 8, y - 4)], color=BG, sw="normal"); d.line([(c - 8, y + 4), (c + 8, y + 4)], color=BG, sw="normal")
+        d.line([(c - 10, y - 13), (c + 10, y - 13)], color=BG, sw="normal", dashed=True)
+        d.line([(c - 10, y + 13), (c + 10, y + 13)], color=BG, sw="normal", dashed=True)
+    elif i == 1:    # broken line rejoined
+        d.line([(c - 24, y), (c - 7, y)], color=BG, sw="heavy"); d.line([(c + 7, y), (c + 24, y)], color=BG, sw="heavy")
+        d.rect(c - 8, y - 8, 16, 16, shape="ellipse", fill="none", stroke=BG, sw="thick")
+    elif i == 2:    # funnel
+        d.line([(c - 22, y - 16), (c + 22, y - 16)], color=BG, sw="thick")
+        d.line([(c - 22, y - 16), (c - 4, y + 4), (c - 4, y + 18)], color=BG, sw="thick")
+        d.line([(c + 22, y - 16), (c + 4, y + 4), (c + 4, y + 18)], color=BG, sw="thick")
+        for dx in (-12, 0, 12):
+            d.dot(c + dx, y - 24, r=2.5, fill=BG)
+    elif i == 3:    # duplicate page crossed out
+        d.rect(c - 4, y - 20, 22, 30, fill="none", stroke=BG, sw="normal", rounded=2)
+        d.rect(c - 18, y - 10, 22, 30, fill="primary", stroke=BG, sw="normal", rounded=2)
+        d.line([(c, y - 16), (c + 22, y + 14)], color=BG, sw="thick") if False else None
+        xmark(c + 7, y - 5, 8, BG)
+    elif i == 4:    # two blocks merge into one
+        d.rect(c - 26, y - 16, 14, 12, fill=BG, stroke="none"); d.rect(c - 26, y + 4, 14, 12, fill=BG, stroke="none")
+        d.line([(c - 10, y - 10), (c - 2, y)], color=BG, sw="normal"); d.line([(c - 10, y + 10), (c - 2, y)], color=BG, sw="normal")
+        d.rect(c + 2, y - 14, 24, 28, fill=BG, stroke="none")
+    else:           # short chunks cut off
+        for k, h in enumerate([10, 26, 18, 30]):
+            d.rect(c - 22 + k * 12, y + 16 - h, 9, h, fill=BG, stroke="none", opacity=45 if h < 15 else None)
+        d.line([(c - 26, y + 3), (c + 26, y + 3)], color=BG, sw="normal", dashed=True)
+# ---------- row 3: clean corpus (after the last step)
+OY = 352; cx = xs[-1]
+d.edge([(cx, TY + R + 52), (cx, OY - 4)], color="primary", sw="thick")
+d.rect(cx - 30, OY + 8, 60, 52, fill="primary", stroke="none")
+for yy in (OY + 8, OY + 26, OY + 44):
+    d.rect(cx - 30, yy - 8, 60, 16, shape="ellipse", fill="primary", stroke=BG, sw="normal")
+d.rect(cx - 30, OY + 52, 60, 16, shape="ellipse", fill="primary", stroke="primary", sw="normal")
+d.text("**clean corpus**", cx - 44, OY + 26, anchor="e", size="label")
+d.text("for topic modeling & probes", cx - 44, OY + 48, anchor="e", size="label", color="text")
+d.save(A.out)
+'''
+
+# ================================================================================================
+FILES['examples/H_pictogram_explainer.py'] = r'''"""Teaching figure from pictograms (tidytools theme): how two sentences become one identical count vector.
+
+Shows picto_flow, token_row, isotype-style reuse of one drawing per idea, and the rule that numbers are computed,
+not typed: the counts and the cosine come from the sentences below.
+
+    python H_pictogram_explainer.py [--out bag_of_words.drawio]
+"""
+import argparse, math, os, sys
+from collections import Counter
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+from drawio_kit import Diagram
+from figlib import *
+THEME = os.path.join(HERE, "..", "assets", "themes", "tidytools.yaml")
+ap = argparse.ArgumentParser(); ap.add_argument("--out", default="bag_of_words.drawio"); A = ap.parse_args()
+
+S = ["the beam supports the column", "the column supports the beam"]
+vocab = sorted(set(" ".join(S).split()))
+V = [[Counter(s.split())[w] for w in vocab] for s in S]
+cos = sum(a * b for a, b in zip(*V)) / math.prod(math.sqrt(sum(a * a for a in v)) for v in V)
+
+d = Diagram(780, 470, theme=THEME)
+picto_flow(d, 90, 690, 48, [("file-text", "sentence"), ("scissors", "split"), ("list", "vocabulary"),
+                            ("calculator", "count"), ("vector", "vector")], r=27, highlight=3)
+HUE = {"beam": "figs", "column": "clips"}
+for i, (s, v) in enumerate(zip(S, V)):
+    y = 150 + i * 118
+    d.rect(20, y, 740, 100, fill="paper", stroke="none", rounded=True)
+    # the drawing carries the meaning that the counts will lose: what sits on what
+    top, low = ("beam", "column") if i == 0 else ("column", "beam")
+    d.pictogram(low, 66, y + 31, 38, color=HUE[low]); d.pictogram(top, 66, y + 70, 38, color=HUE[top])
+    token_row(d, 116, y + 35, s.split(), marks=HUE)
+    d.pictogram("arrow-right", 490, y + 50, 26, color="neutral")
+    for j, (w, c) in enumerate(zip(vocab, v)):
+        x = 526 + j * 56
+        d.rect(x, y + 34, 48, 40, f"**{c}**", fill="background", stroke=HUE.get(w, "neutral"), sw="normal", rounded=6, size="heading")
+        d.text(w, x + 24, y + 20, size="small", color=HUE.get(w, "neutral"))
+d.rect(20, 392, 740, 60, fill="amber", fill_opacity="tint", stroke="none", rounded=True)
+d.pictogram("equal", 56, 422, 30, color="primary")
+d.text(f"**Same counts, opposite load path.** Cosine similarity {cos:.2f}: order is lost.", 88, 422, anchor="w", size="body")
+d.save(A.out)
+'''
+
+# ================================================================================================
+FILES['examples/I_flatten_the_curve.py'] = r'''"""Graphical abstract for anyone: why slowing an epidemic matters. Everything that looks like data is computed here.
+
+Shows a computed tree of dots, areas and curves as native shapes (d.freeform), an isotype chart, and one takeaway line.
+The model is the textbook SIR model with a mean infectious time of 7 days; R0 and the capacity line are assumptions, not data on a real disease.
+
+    python I_flatten_the_curve.py [--out flatten_the_curve.drawio] [--theme FILE]
+"""
+import argparse, math, os, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+from drawio_kit import Diagram
+from figlib import *
+ap = argparse.ArgumentParser(); ap.add_argument("--out", default="flatten_the_curve.drawio")
+ap.add_argument("--theme", default=os.path.join(HERE, "..", "assets", "themes", "tidytools.yaml")); A = ap.parse_args()
+
+FAST, SLOW, WEEK, CAPACITY = 2.6, 1.5, 7.0, 0.10                       # R0 without and with precautions; days infectious; beds
+
+
+def sir(r0, days=200, dt=0.1, i0=0.001):
+    """Share infected on each day, and the share that ever gets infected."""
+    s, i, out = 1 - i0, i0, [i0]
+    for n in range(1, int(days / dt) + 1):
+        new, rec = r0 / WEEK * s * i * dt, i / WEEK * dt
+        s, i = s - new, i + new - rec
+        if n % round(1 / dt) == 0: out.append(i)
+    return out, 1 - s
+
+
+(fast, all_fast), (slow, all_slow) = sir(FAST), sir(SLOW)
+HOT, COOL = "clips", "figs"
+d = Diagram(780, 460, theme=A.theme)
+
+# ---- one case, four rounds later: rings of dots, every dot joined to the one that infected it
+def tree(cx, cy, r0, hue, step=23):
+    rings = [round(r0 ** k) for k in range(5)]
+    parent = [[j * rings[k - 1] // n for j in range(n)] for k, n in enumerate(rings) if k]        # who infected whom
+    ang = [[2 * math.pi * (j + .5) / rings[-1] - math.pi / 2 for j in range(rings[-1])]]             # outer ring: evenly around
+    for k in range(3, -1, -1):                                                                     # inner rings: amid their children
+        kids = [[a for a, p in zip(ang[0], parent[k]) if p == j] for j in range(rings[k])]
+        ang.insert(0, [sum(c) / len(c) for c in kids])
+    P = [[(cx + step * k * math.cos(a), cy + step * k * math.sin(a)) for a in ring] for k, ring in enumerate(ang)]
+    for k in range(1, 5):
+        for p, j in zip(P[k], parent[k - 1]): d.line([P[k - 1][j], p], color=hue, sw="thin", opacity="strong")
+    for ring in P[1:]:
+        for x, y in ring: d.dot(x, y, 4.6, fill=hue)
+    d.circle(cx, cy, 9, fill="primary", stroke="none")
+    return rings[-1]
+
+
+for y, r0, hue, name in ((104, FAST, HOT, "no precautions"), (324, SLOW, COOL, "with precautions")):
+    n = tree(120, y, r0, hue)
+    d.text(f"**{name}**", 226, y - 34, anchor="w", size="label", color=hue)
+    d.text(f"{r0} each", 226, y - 12, anchor="w", size="small", color="neutral")
+    d.text(f"**{n}**", 226, y + 18, anchor="w", size="kpi", color=hue)
+    d.text("new cases in\nthe 4th round", 226, y + 52, anchor="w", size="small", color="neutral")
+
+# ---- the two epidemics
+X0, X1, Y0, Y1, TOP = 366, 752, 262, 40, 0.27
+X = lambda t: X0 + (X1 - X0) * t / 200
+Y = lambda v: Y0 - (Y0 - Y1) * v / TOP
+for run, hue in ((fast, HOT), (slow, COOL)):
+    pts = [(X(t), Y(run[t])) for t in range(0, 201, 2)]
+    d.freeform([(X0, Y0), *pts, (X1, Y0)], fill=hue, fill_opacity="tint", id="area")
+    d.freeform(pts, smooth=True, closed=False, stroke=hue, sw="heavy", id="curve")
+d.line([(X0, Y(CAPACITY)), (X1, Y(CAPACITY))], color="primary", sw="normal", dashed=True)
+d.text("**what clinics can handle**", X1, Y(CAPACITY) - 11, anchor="e", size="small")
+d.pictogram("hospital", X1 - 14, Y(CAPACITY) - 38, 28, color="primary")
+d.line([(X0, Y0), (X1, Y0)], color="primary")
+for t in (0, 50, 100, 150, 200): d.text(str(t), X(t), Y0 + 12, size="small", color="neutral")
+d.text("days", X(174), Y0 + 12, size="small", color="neutral")
+d.text("infected at the same time", X0, 20, anchor="w", size="small", color="neutral")
+for run, hue, dx, dy in ((fast, HOT, 14, 4), (slow, COOL, 30, -16)):
+    t = max(range(201), key=run.__getitem__)
+    d.dot(X(t), Y(run[t]), 5, fill="background", stroke=hue, sw="thick")
+    d.text(f"**{run[t]:.0%}**", X(t) + dx, Y(run[t]) + dy, anchor="w", size="heading", color=hue)
+
+# ---- of 50 people
+for x, share, hue in ((366, all_fast, HOT), (576, all_slow, COOL)):
+    k = round(50 * share)
+    isotype(d, x, 300, "user", k, 50, cols=10, size=14, gap=3.6, on=hue, solid=True)
+    d.text(f"**{k} of 50** ever infected", x, 402, anchor="w", size="small", color=hue)
+
+d.text("**Slower is smaller:** the same illness, but the clinics keep up.", 28, 440, anchor="w", size="body")
+d.save(A.out)
+'''
+
+# ================================================================================================
+FILES['examples/J_water_cycle.py'] = r'''"""A landscape instead of boxes: the water cycle, for a classroom wall or a textbook page.
+
+Shows native free-form shapes with gradients (hills, sea, ground water), pictograms, curved arrows, numbered labels.
+Every hill and cloud is one draw.io shape: click it and change its colour.
+
+    python J_water_cycle.py [--out water_cycle.drawio]
+"""
+import argparse, math, os, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+from drawio_kit import Diagram, Theme
+from figlib import *
+ap = argparse.ArgumentParser(); ap.add_argument("--out", default="water_cycle.drawio"); A = ap.parse_args()
+LAND = dict(sky="#dcebfb", haze="#fbf6ea", sea="#4b8fe0", deep="#1d4f9e", leaf="#5fb296", meadow="#8ccab3", fir="#1e6d58", sand="#d9c3a0", soil="#b89c74",
+            rock="#a9b7cc", mist="#c9d3e2", rain="#c3cedd", edge="#9db0c9")                 # the colours of this picture, as roles
+d = Diagram(780, 440, theme=Theme.load(os.path.join(HERE, "..", "assets", "themes", "tidytools.yaml"), overrides=dict(colors=LAND, sizes=dict(tiny=11))))
+
+d.rect(0, 0, 780, 440, fill="sky", gradient="haze", stroke="none", id="sky")
+d.circle(96, 74, 30, fill="amber", stroke="none", id="sun")
+for i in range(12):
+    a = math.pi * i / 6
+    d.line([(96 + 38 * math.cos(a), 74 + 38 * math.sin(a)), (96 + 50 * math.cos(a), 74 + 50 * math.sin(a))], color="amber", sw="heavy")
+
+# ---- land, from far to near
+d.freeform([(330, 330), (430, 200), (478, 240), (556, 112), (640, 226), (694, 190), (780, 262), (780, 330)], fill="rock", gradient="mist", id="mountains")
+d.freeform([(531, 152), (556, 112), (588, 155), (574, 150), (561, 163), (546, 148)], fill="background", id="snow")
+curve = lambda *q: [(x0 + (x1 - x0) * t / 6, y0 + (y1 - y0) * (1 - math.cos(math.pi * t / 6)) / 2) for (x0, y0), (x1, y1) in zip(q, q[1:]) for t in range(7)]  # noqa: E731
+d.freeform([(300, 360), *curve((300, 324), (480, 262), (620, 246), (780, 206)), (780, 360)], fill="leaf", gradient="meadow", id="hills")
+d.freeform([(270, 440), *curve((270, 344), (480, 336), (780, 312)), (780, 440)], fill="sand", gradient="soil", id="soil")
+d.freeform([*curve((270, 414), (520, 384), (780, 362)), *curve((780, 398), (520, 418), (270, 436))], fill="sea", fill_opacity=70, id="ground water")
+river = [(566, 250), (540, 264), (556, 276), (500, 290), (512, 303), (440, 315), (310, 330), (310, 342), (452, 326), (534, 310), (522, 294), (580, 280), (560, 266), (582, 249)]
+d.freeform(river, smooth=True, fill="sea", id="river")
+d.freeform([(0, 440), *[(x, 324 + 3 * math.sin(x / 13)) for x in range(0, 311, 10)], *curve((316, 330), (304, 380), (290, 440))], fill="sea", gradient="deep", id="sea")
+for x, y, s in ((66, 352, 1), (150, 374, 1.3), (232, 350, 1), (96, 408, 1.2), (212, 414, 1.1)):
+    d.freeform([(x + dx * s, y + 4 * s * math.sin(dx / 5)) for dx in range(0, 41, 4)], smooth=True, closed=False, stroke="background", stroke_opacity=60, id="wave")
+d.pictogram("ship", 176, 306, 38, color="primary", fill="background")
+for x, y, s in ((632, 230, 30), (662, 220, 38), (696, 214, 32), (730, 200, 42), (424, 266, 26)): d.pictogram("trees", x, y, s, color="fir", fill="meadow")
+d.pictogram("house", 384, 294, 26, color="primary", fill="background")
+
+
+def cloud(x, y, s, hue="background"):
+    """The outline around four circles that stand on one line."""
+    C = [(-34, 16), (-10, 27), (18, 21), (38, 13)]
+    top = lambda u: max((math.sqrt(max(0, r * r - (u - c) ** 2)) for c, r in C if abs(u - c) <= r), default=0)  # noqa: E731
+    d.freeform([(x - 50 * s, y + 14 * s), *[(x + u * s, y + (14 - top(u)) * s) for u in range(-49, 51, 3)], (x + 51 * s, y + 14 * s)], fill=hue, stroke="edge", id="cloud")
+
+
+cloud(262, 92, 1.0); cloud(330, 76, 1.35); cloud(628, 78, 1.7, "rain"); cloud(712, 64, 1.25, "mist")
+for i in range(11): d.line([(576 + 13 * i, 108 + 6 * (i % 2)), (569 + 13 * i, 130 + 6 * (i % 2))], color="sea", sw="thick")
+
+# ---- the way of the water
+for i, x in enumerate((60, 100, 140)):
+    d.freeform([(x + 6 * math.sin(t / 2), 296 - 12 * t) for t in range(0, 11)], smooth=True, closed=False, stroke="clips", sw="thick", id="vapour")
+    d.freeform([(x - 7, 180), (x - 1, 166), (x + 7, 178)], fill="clips", id="vapour tip")
+d.edge([(170, 150), (206, 112), (230, 96)], color="clips", sw="heavy", route="curved")
+d.edge([(410, 58), (470, 42), (532, 56)], color="primary", sw="heavy", route="curved")
+d.edge([(566, 334), (574, 350), (568, 384)], color="background", sw="heavy", route="curved")
+d.edge([(520, 402), (440, 410), (346, 418)], color="background", sw="heavy", route="curved")
+for n, name, sub, x, y in ((1, "Evaporation", "the sun lifts water", 158, 218), (2, "Condensation", "vapour turns into clouds", 250, 138), (3, "Precipitation", "rain and snow", 612, 164),
+                           (4, "Run-off", "rivers carry it back", 380, 222), (5, "Infiltration", "the rest sinks in", 590, 344)):
+    w = 152 if n != 2 else 172
+    d.rect(x, y - 19, w, 38, fill="background", fill_opacity=88, stroke="none", rounded=19)
+    badge(d, x + 19, y, n, r=13)
+    d.text(f"**{name}**", x + 38, y - 7, anchor="w", size="small"); d.text(sub, x + 38, y + 8, anchor="w", size="tiny", color="neutral")
+d.save(A.out)
+'''
+
+# ================================================================================================
+FILES['examples/K_attention.py'] = r'''"""How attention works, on one sentence: arcs, a heat map and an annotated equation from the same numbers.
+
+The vectors are small and made up (they are printed in the figure's script, not hidden); every weight is computed from them
+with softmax(Q K^T / sqrt(d)), and arcs, cells and the bold number all read that result.
+
+    python K_attention.py [--out attention.drawio]
+"""
+import argparse, math, os, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+from drawio_kit import Diagram, Theme
+from figlib import *
+ap = argparse.ArgumentParser(); ap.add_argument("--out", default="attention.drawio"); A = ap.parse_args()
+
+WORDS = "The cat sat down because it was tired".split()
+#        a thing, an animal, an action, a state           what the word offers (key) and what it looks for (query)
+K = [(0, 0, 0, .2), (2, 3, 0, 0), (0, 0, 3, 0), (0, 0, 1, .4), (0, 0, .4, .4), (1, .6, 0, 0), (0, 0, .8, .6), (0, .8, 0, 3)]
+Q = [(2, 1, 0, 0), (0, 1, 2, 1), (1, 2, .5, 0), (0, 0, 3, 0), (0, 0, 2, 2), (2, 2, 0, .4), (.6, .6, 0, 2), (1, 2, 0, .6)]
+D = 4
+def softmax(v):
+    e = [math.exp(x) for x in v]; return [x / sum(e) for x in e]
+W = [softmax([sum(a * b for a, b in zip(q, k)) / math.sqrt(D) for k in K]) for q in Q]
+IT = WORDS.index("it"); best = max(range(len(WORDS)), key=W[IT].__getitem__)
+
+d = Diagram(780, 486, theme=Theme.load(os.path.join(HERE, "..", "assets", "themes", "tidytools.yaml"), overrides=dict(sizes=dict(rule=27))))
+d.rect(0, 0, 780, 196, fill="paper", stroke="none")
+d.text("**What does “it” mean here?**", 24, 26, anchor="w", size="heading")
+# ---- the sentence, and arcs as thick as their weight
+w0 = [max(46, 11 * len(w) + 22) for w in WORDS]; gap = 14; x = (780 - sum(w0) - gap * (len(w0) - 1)) / 2; X = []
+for w in w0: X.append(x + w / 2); x += w + gap
+for j in sorted(range(len(WORDS)), key=lambda j: W[IT][j]):
+    if j == IT: continue
+    h = 22 + .22 * abs(X[IT] - X[j]); hot = j == best
+    d.freeform([(X[IT] + (X[j] - X[IT]) * t / 16, 148 - h * math.sin(math.pi * t / 16) ** .8) for t in range(17)], smooth=True, closed=False,
+               stroke="clips" if hot else "neutral", sw=1 + 11 * W[IT][j], stroke_opacity=None if hot else 45, id="arc")
+for j, (w, word) in enumerate(zip(w0, WORDS)):
+    hue = "figs" if j == IT else "clips" if j == best else None
+    d.rect(X[j] - w / 2, 148, w, 36, f"**{word}**" if hue else word, fill=hue or "background", color="background" if hue else "text", stroke=hue or "neutral", rounded=18, size="body")
+d.text(f"**{W[IT][best]:.0%}** of its attention\ngoes to “{WORDS[best]}”", 756, 40, anchor="e", size="body", color="clips")
+
+# ---- the same numbers for every word
+c, gx, gy = 24, 104, 232
+d.text("every row: where one word looks", gx - 80, gy - 16, anchor="w", size="small", color="neutral")
+for i, a in enumerate(WORDS):
+    d.text(f"**{a}**" if i == IT else a, gx - 8, gy + c * (i + .5), anchor="e", size="small", color="figs" if i == IT else "text")
+    for j in range(len(WORDS)):
+        d.rect(gx + c * j, gy + c * i, c - 2, c - 2, fill="figs", fill_opacity=round(4 + 96 * W[i][j]), stroke="none", rounded=3, id=f"w{i}{j}")
+for j, a in enumerate(WORDS):                                             # upright words under the columns
+    n = 8 * len(a) + 6
+    d.text(f"**{a}**" if j == best else a, gx + c * j + 11, gy + 8 * c + 4 + n / 2, w=n, h=16, align="right", size="small", color="clips" if j == best else "text", rotation=-90)
+d.rect(gx - 3, gy + c * IT - 3, 8 * c + 4, c + 4, fill="none", stroke="clips", sw="thick", rounded=5, id="row")
+
+# ---- the rule
+d.equation(r"\mathrm{softmax}\!\left(\frac{Q\,K^{\top}}{\sqrt{d}}\right) V", 556, 268, w=290, h=84, size="rule")
+for x, name, sub, hue, ic in ((392, "Query", "what am I\nlooking for?", "figs", "search"), (556, "Key", "what do I\noffer?", "clips", "key"), (720, "Value", "what do I\npass on?", "algos", "gift")):
+    d.circle(x, 356, 24, fill=hue, stroke="none"); d.pictogram(ic, x, 356, 27, color="background")
+    d.text(f"**{name}**", x, 394, size="body", color=hue); d.text(sub, x, 422, size="small", color="neutral")
+d.save(A.out)
+'''
+
+# ================================================================================================
+FILES['examples/M_messy_flowchart.py'] = r'''"""A flow chart as it looks after three people and two years: for trying mode C (enhance).
+
+Default draw.io colours in five variants, four fonts, seven text sizes, shapes that nearly line up, arrows that touch nothing.
+The first command writes it; the second runs only the automatic clean-up passes, no redesign:
+
+    python M_messy_flowchart.py --out peer_review.drawio
+    python ../scripts/enhance.py peer_review.drawio --theme ../assets/themes/tidytools.yaml --all --to-theme --flowchart \\
+           --map "#dae8fc=secondary@18" ... (all pairs are in MAP below)
+"""
+import argparse, html
+MAP = ["#dae8fc=secondary@18", "#d4e1f5=secondary@18", "#d5e8d4=algos@18", "#cdeb8b=algos@18", "#ffe6cc=amber@35", "#f8cecc=clips@18", "#ffcccc=clips@18",
+       "#6c8ebf=secondary", "#0000ff=secondary", "#82b366=algos", "#00cc00=algos", "#d79b00=amber", "#b85450=clips", "#ff0000=clips"]
+BOX = [  # id, x, y, w, h, text, fill, line, width, font, size, extra
+    ("a", 40, 128, 118, 58, "Submit paper", "#dae8fc", "#6c8ebf", 1, "Verdana", 12, ""),
+    ("b", 226, 123, 126, 66, "Editor reads it", "#d4e1f5", "#0000ff", 3, "Times New Roman", 17, "rounded=1;"),
+    ("c", 419, 131, 112, 52, "Two reviewers", "#DAE8FC", "#6c8ebf", 1, "Comic Sans MS", 14, "rounded=1;"),
+    ("d", 602, 111, 118, 94, "Good enough?", "#ffe6cc", "#d79b00", 1, "Helvetica", 11, "rhombus;"),
+    ("e", 784, 126, 104, 62, "Publish!", "#cdeb8b", "#00cc00", 4, "Verdana", 18, "rounded=1;fontStyle=1;"),
+    ("f", 236, 262, 109, 47, "Sorry, no", "#ffcccc", "#ff0000", 2, "Times New Roman", 13, ""),
+    ("g", 596, 266, 131, 55, "Authors revise", "#d5e8d4", "#82b366", 1, "Comic Sans MS", 15, ""),
+]
+LINE = [((164, 157), (221, 155), 1, "#000000", "classic"), ((357, 158), (414, 156), 2, "#333333", "block"), ((536, 156), (597, 159), 1, "#000000", "open"),
+        ((726, 158), (779, 156), 3, "#000000", "block"), ((291, 194), (289, 257), 1, "#FF0000", "classic"), ((662, 210), (660, 261), 2, "#000000", "block")]
+BACK = [(591, 294), (476, 296), (474, 188)]                       # from "revise" back to the reviewers
+NOTE = [("yes", 742, 130, 12, "Verdana"), ("not yet", 684, 226, 10, "Times New Roman"), ("not for us", 326, 214, 16, "Comic Sans MS")]
+
+
+def main():
+    ap = argparse.ArgumentParser(); ap.add_argument("--out", default="peer_review.drawio"); a = ap.parse_args()
+    c = ['<mxCell id="0"/>', '<mxCell id="1" parent="0"/>']
+    for i, x, y, w, h, t, fill, line, sw, font, size, extra in BOX:
+        c.append(f'<mxCell id="{i}" value="{html.escape(t)}" style="{extra}whiteSpace=wrap;html=1;fillColor={fill};strokeColor={line};strokeWidth={sw};fontFamily={font};fontSize={size};" '
+                 f'vertex="1" parent="1"><mxGeometry x="{x}" y="{y}" width="{w}" height="{h}" as="geometry"/></mxCell>')
+    pt = lambda p, k: f'<mxPoint x="{p[0]}" y="{p[1]}" as="{k}"/>'  # noqa: E731
+    for i, (p, q, sw, col, head) in enumerate(LINE):
+        c.append(f'<mxCell id="l{i}" style="endArrow={head};html=1;strokeColor={col};strokeWidth={sw};" edge="1" parent="1"><mxGeometry relative="1" as="geometry">{pt(p, "sourcePoint")}{pt(q, "targetPoint")}</mxGeometry></mxCell>')
+    c.append(f'<mxCell id="back" style="endArrow=classic;html=1;dashed=1;strokeColor=#000000;" edge="1" parent="1"><mxGeometry relative="1" as="geometry">{pt(BACK[0], "sourcePoint")}{pt(BACK[2], "targetPoint")}'
+             f'<Array as="points"><mxPoint x="{BACK[1][0]}" y="{BACK[1][1]}"/></Array></mxGeometry></mxCell>')
+    for i, (t, x, y, size, font) in enumerate(NOTE):
+        c.append(f'<mxCell id="n{i}" value="{t}" style="text;html=1;align=center;verticalAlign=middle;fontSize={size};fontFamily={font};" vertex="1" parent="1"><mxGeometry x="{x - 40}" y="{y - 10}" width="80" height="20" as="geometry"/></mxCell>')
+    with open(a.out, "w", encoding="utf-8", newline="\n") as f:
+        f.write('<mxfile host="app.diagrams.net"><diagram id="p" name="Page-1"><mxGraphModel dx="900" dy="600" grid="1" gridSize="10" guides="1" page="1" pageWidth="930" pageHeight="360" math="0"><root>' + "".join(c) + "</root></mxGraphModel></diagram></mxfile>\n")
+    print("wrote", a.out)
+
+
+if __name__ == "__main__":
+    main()
 '''
 
 # ================================================================================================
@@ -8226,6 +9973,121 @@ opacity:
 
 shape:
   corner_radius: 6
+'''
+
+# ================================================================================================
+FILES['examples/L_screening/build.py'] = r'''"""Prototypes for passage L (study selection, as in every systematic review). Run: python ../../scripts/prototype.py .
+
+All sizes and remainders are computed from the numbers of the passage, so a wrong subtraction would show up as an assertion.
+"""
+import math
+from figlib import *
+
+FOUND, DUP, SCREENED, OUT1, READ, OUT2, KEPT = 1284, 312, 972, 821, 151, 109, 42
+WHY = [("wrong people", 48), ("no control group", 37), ("no sleep data", 24)]
+assert FOUND - DUP == SCREENED and SCREENED - OUT1 == READ and READ - OUT2 == KEPT == READ - sum(n for _, n in WHY)
+STAGES = [("database", "Records found", FOUND), ("filter", "Titles and abstracts", SCREENED), ("book-open", "Read in full", READ), ("circle-check", "Trials included", KEPT)]
+
+
+def v1(d):
+    """The classic flow: stages down the left, what is left out on the right."""
+    outs = [("duplicates", DUP, None), ("not relevant", OUT1, None), ("excluded", OUT2, WHY)]
+    for i, (ic, t, n) in enumerate(STAGES):
+        y = 24 + i * 104; last = i == 3
+        d.rect(24, y, 330, 68, fill="algos" if last else "background", stroke="algos" if last else "primary", rounded=True, id=f"s{i}")
+        c = "background" if last else "primary"
+        d.pictogram(ic, 62, y + 34, 34, color=c)
+        d.text(t, 94, y + 34, anchor="w", size="body", color=c); d.text(f"**{n:,}**", 338, y + 34, anchor="e", size="title", color=c)
+        if i: d.edge([], src=f"s{i - 1}", tgt=f"s{i}", exit=(.5, 1), entry=(.5, 0), color="primary", sw="thick")
+    for i, (t, n, why) in enumerate(outs):
+        y = 24 + i * 104 + 86
+        d.dot(189, y, 4, fill="clips"); d.edge([(189, y), (430, y)], color="clips", sw="normal")
+        d.text(f"**{n}** {t}", 440, y, anchor="w", size="body", color="clips")
+        for k, (r, m) in enumerate(why or []): d.text(f"{m}  {r}", 440, y + 22 + 18 * k, anchor="w", size="small", color="neutral")
+
+
+def v2(d):
+    """A funnel whose width is the number of records: the eye sees where most are lost."""
+    x0, x1, mid, full = 96, 684, 172, 230
+    X = [x0 + (x1 - x0) * i / 3 for i in range(4)]
+    h = [full * n / FOUND for *_, n in STAGES]
+    for i in range(3):
+        a, b, m = X[i], X[i + 1], (X[i] + X[i + 1]) / 2
+        top = [(a, mid - h[i] / 2)] + [(a + (b - a) * t / 10, mid - (h[i] + (h[i + 1] - h[i]) * (1 - math.cos(math.pi * t / 10)) / 2) / 2) for t in range(1, 11)]
+        d.freeform(top + [(x, 2 * mid - y) for x, y in reversed(top)], fill="figs" if i < 2 else "algos", fill_opacity=[22, 38, 60][i], id="flow")
+        lost = [DUP, OUT1, OUT2][i]
+        y = mid - (0 if i < 2 else 70)
+        d.text(f"**−{lost}**", m - (16 if i == 1 else 0), y - 9, size="heading", color="clips")
+        d.text(["duplicates", "not relevant", "excluded"][i], m - (16 if i == 1 else 0), y + 11, size="small", color="text")
+    for i, (ic, t, n) in enumerate(STAGES):
+        d.line([(X[i], mid - h[i] / 2), (X[i], mid + h[i] / 2)], color="primary", sw="heavy")
+        up = mid - h[i] / 2
+        d.text(f"**{n:,}**", X[i], up - 18, size="kpi" if i in (0, 3) else "title", color="algos" if i == 3 else "primary")
+        d.text(t, X[i], 316, size="body"); d.pictogram(ic, X[i], 350, 30, color="algos" if i == 3 else "primary")
+
+
+def v3(d):
+    """One dot per record: nothing is a bar, everybody counts."""
+    kinds = [(KEPT, "algos", "included"), (OUT2, "clips", "read, then excluded"), (OUT1, "figs", "excluded by title or abstract"), (DUP, "neutral", "duplicates")]
+    cols, step = 72, 10.2; n = 0
+    for k, hue, _ in kinds:
+        for _ in range(k):
+            d.dot(28 + (n // 18) * step, 32 + (n % 18) * step, 3.9, fill=hue, opacity=None if hue in ("algos", "clips") else 45); n += 1
+    assert n == FOUND
+    y = 246
+    for (k, hue, t), x in zip(kinds, (24, 209, 394, 579)):
+        d.dot(x + 8, y, 7, fill=hue); d.text(f"**{k}**", x + 22, y, anchor="w", size="heading", color=hue if hue != "neutral" else "text"); d.text(t, x, y + 24, anchor="w", size="small")
+    d.text(f"**{FOUND:,} records, one dot each.** Only 1 in {round(FOUND / KEPT)} made it into the review.", 24, 306, anchor="w", size="body")
+
+
+INFERRED = ["v2: the width of the band is proportional to the number of records", f"v3: 'only 1 in {round(FOUND / KEPT)}' = 1,284 / 42, rounded"]
+ALLOWED_TERMS = ["dot", "each", "found", "relevant", "made", "only", "into", "title", "abstract", "one"]
+
+VARIANTS = [
+    dict(key="v1", name="flow", size=(660, 420), build=v1, about="Stages and exclusions, the layout that review guidelines ask for.",
+         caption="Selection of studies: 42 of 1,284 records were included."),
+    dict(key="v2", name="funnel", size=(780, 380), build=v2, about="A band as wide as the number of records left.",
+         caption="Most records were excluded by title and abstract."),
+    dict(key="v3", name="dots", size=(780, 330), build=v3, about="Every record is a dot, coloured by its fate.",
+         caption="Each dot is one of the 1,284 records found."),
+]
+'''
+
+# ================================================================================================
+FILES['examples/L_screening/passage.md'] = r'''# Study selection — does music help people sleep? (invented numbers)
+
+The search of four databases returned 1,284 records. After removing 312 duplicates, two readers screened the titles and abstracts of 972 records
+and excluded 821. They read the remaining 151 reports in full and excluded 109 of them: 48 studied the wrong people, 37 had no control group and
+24 reported no sleep data. The review includes 42 trials.
+'''
+
+# ================================================================================================
+FILES['examples/L_screening/theme.yaml'] = r'''# Theme of this example: tidytools, with two pale fills.
+# Ink carries the message, one accent per tool, amber marks the one thing to look at.
+# 780-px canvas = 6.5 in, like print_780. The same colours drive the logos (tools/brand.py) and the videos.
+colors:
+  primary: "#16263f"      # ink: text on paper, main shapes
+  secondary: "#2f6fd0"    # tidyfigs blue: second category, highlights
+  neutral: "#8a94a3"      # context, frames, muted notes
+  text: "#16263f"
+  background: "#ffffff"
+  paper: "#f7f5f0"        # warm panel background
+  figs: "#2f6fd0"
+  clips: "#de5b3a"
+  algos: "#12907a"
+  drafts: "#7556c9"
+  amber: "#eda323"        # one highlight per figure
+fonts:
+  sans:  { family: "Helvetica" }
+  serif: { family: "Times New Roman" }
+  mono:  { family: "Courier New" }
+default_font: sans
+sizes: { kpi: 30, title: 22, heading: 18, body: 16, label: 15, small: 13, equation: 24, eq_term: 18, eq_small: 15 }
+line_height: 1.2
+strokes: { hairline: 0.75, thin: 1, normal: 1.5, thick: 2.25, heavy: 3.5 }
+opacity: { wash: 9, tint: 18, soft: 35, strong: 60 }
+shape:   { corner_radius: 10, shadow: false }
+spacing: { padding: 12, gap: 24 }
 '''
 
 

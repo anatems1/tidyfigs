@@ -190,6 +190,21 @@ class Renderer:
         if kind == "parallelogram":
             s = w * fnum(kv, "size", 0.2)
             return [(x + s, y), (x + w, y), (x + w - s, y + h), (x, y + h)]
+        if kind == "step":        # chevron
+            s = w * fnum(kv, "size", 0.2)
+            return [(x, y), (x + w - s, y), (x + w, y + h / 2), (x + w - s, y + h), (x, y + h), (x + s, y + h / 2)]
+        if kind == "note":        # folded corner
+            s = min(fnum(kv, "size", 30) * self.k, w / 2, h / 2)
+            return [(x, y), (x + w - s, y), (x + w, y + s), (x + w, y + h), (x, y + h)]
+        if kind == "callout":     # box with a tail at the bottom
+            sz = fnum(kv, "size", 30) * self.k; pos = fnum(kv, "position", 0.5); pos2 = fnum(kv, "position2", 0.5)
+            base = fnum(kv, "base", 20) * self.k; bh = h - sz
+            return [(x, y), (x + w, y), (x + w, y + bh), (x + w * pos + base, y + bh), (x + w * pos2, y + h),
+                    (x + w * pos, y + bh), (x, y + bh)]
+        if kind == "document":    # wavy bottom edge
+            a = h * fnum(kv, "size", 0.3) / 2
+            pts = [(x + w, y + h - a)] + [(x + w - w * t / 24, y + h - a + a * math.sin(math.pi * 2 * t / 24)) for t in range(25)]
+            return [(x, y), (x + w, y)] + pts
         if kind == "trapezoid":
             s = w * fnum(kv, "size", 0.2)
             return [(x + s, y), (x + w - s, y), (x + w, y + h), (x, y + h)]
@@ -214,6 +229,19 @@ class Renderer:
         dashed = kv.get("dashed") == "1"
         if shape == "image":
             self.draw_image(kv, X, Y, Wd, Ht)
+        elif shape.startswith("stencil("):
+            self.draw_stencil(shape, X, Y, Wd, Ht, fill, stroke, sw)
+        elif shape in ("cylinder3", "cylinder"):   # body + bottom arc + top ellipse
+            e = min(fnum(kv, "size", 15) * self.k * 2, Ht / 2)
+            if fill:
+                self.draw.rectangle([X, Y + e / 2, X + Wd, Y + Ht - e / 2], fill=fill)
+                self.draw.ellipse([X, Y + Ht - e, X + Wd, Y + Ht], fill=fill)
+                self.draw.ellipse([X, Y, X + Wd, Y + e], fill=fill)
+            if stroke:
+                self.draw.line([(X, Y + e / 2), (X, Y + Ht - e / 2)], fill=stroke, width=sw)
+                self.draw.line([(X + Wd, Y + e / 2), (X + Wd, Y + Ht - e / 2)], fill=stroke, width=sw)
+                self.draw.arc([X, Y + Ht - e, X + Wd, Y + Ht], 0, 180, fill=stroke, width=sw)
+                self.draw.ellipse([X, Y, X + Wd, Y + e], outline=stroke, width=sw)
         elif shape in ("ellipse", "doubleEllipse") or "ellipse" in tokens:
             self.draw.ellipse([X, Y, X + Wd, Y + Ht], fill=fill, outline=None)
             if stroke and dashed:
@@ -221,7 +249,8 @@ class Renderer:
                 self.polyline(ring, stroke, sw, True, kv.get("dashPattern", "3 3"))
             elif stroke:
                 self.draw.ellipse([X, Y, X + Wd, Y + Ht], outline=stroke, width=sw)
-        elif shape in ("star", "triangle", "rhombus", "hexagon", "parallelogram", "trapezoid") or \
+        elif shape in ("star", "triangle", "rhombus", "hexagon", "parallelogram", "trapezoid", "step", "note",
+                       "callout", "document") or \
                 self.shape_poly(shape, X, Y, Wd, Ht, kv):
             pts = self.shape_poly(shape, X, Y, Wd, Ht, kv) or [(X, Y), (X + Wd, Y), (X + Wd, Y + Ht), (X, Y + Ht)]
             self.draw.polygon(pts, fill=fill)
@@ -262,6 +291,29 @@ class Renderer:
                 else:
                     self.draw.rounded_rectangle(box, radius=r, outline=stroke, width=sw)
         self.draw_label(c.get("value") or "", kv, tokens, X, Y, Wd, Ht)
+
+    def draw_stencil(self, value, X, Y, Wd, Ht, fill, stroke, sw):
+        """Inline draw.io stencils (paths of move/line/curve/quad/close), e.g. pictograms."""
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            from pictograms import read_stencil
+            paths, (gw, gh) = read_stencil(value)
+        except Exception:                       # noqa: BLE001 - unknown stencil: draw its box
+            self.draw.rectangle([X, Y, X + Wd, Y + Ht], outline=stroke, width=sw); return
+        T = lambda x, y: (X + x * Wd / gw, Y + y * Ht / gh)
+        for seg in paths:
+            d = "".join(s[0] + " ".join(f"{v:.4f}" for v in s[1:]) for s in seg)
+            for pts, closed in parse_path(d):
+                pts = [T(*p) for p in pts]
+                if len(pts) < 2:
+                    continue
+                if fill and closed:
+                    self.draw.polygon(pts, fill=fill)
+                if stroke:
+                    self.draw.line(pts + (pts[:2] if closed else []), fill=stroke, width=max(1, sw), joint="curve")
+                    if sw > 2 and not closed:   # round caps
+                        for px, py in (pts[0], pts[-1]):
+                            self.draw.ellipse([px - sw / 2, py - sw / 2, px + sw / 2, py + sw / 2], fill=stroke)
 
     # ---- images (raster + the SVG subset drawio_kit emits)
     def draw_image(self, kv, X, Y, Wd, Ht):
@@ -372,7 +424,8 @@ class Renderer:
                 cur, cur_w = [], 0.0
                 words = []
                 for sg in line:
-                    for tok in re.split(r"(\s+)", sg["text"]):
+                    # keep inline math atomic: "\(Q_{a}\geq 0.65\)" must not split at its spaces
+                    for tok in re.split(r"(\\\(.+?\\\)|\s+)", sg["text"]):
                         if tok:
                             words.append(dict(sg, text=tok))
                 for wd in words:

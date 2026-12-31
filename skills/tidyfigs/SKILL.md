@@ -9,13 +9,12 @@ description: >-
   for a target venue (print size, fonts, color/grayscale, LaTeX, connectors, caption) and export.
   Use for: convert/recreate/vectorize/"make editable" an image as .drawio; make a figure, diagram,
   schematic or visual abstract from text; enhance/polish/finalize a diagram for publication.
-license: MIT (see LICENSE in the repository)
 compatibility: >-
   Python 3.9+ with numpy, pillow, matplotlib, pyyaml. Optional: scipy/opencv (detection, diffs),
   pytesseract + tesseract (OCR), python-docx / pypdf (.docx/.pdf input), draw.io desktop CLI
   (exact renders, vector PDF/SVG export).
 metadata:
-  version: "2.0"
+  version: "2.2"
   files: SKILL.md (this) · REFERENCE.md (API, rules, catalogs) · EXAMPLES.md · drawio_toolkit.py (all code)
 ---
 
@@ -31,7 +30,7 @@ Patterns to copy: `EXAMPLES.md`.
 All code ships in one file. `T` below means `python drawio_toolkit.py`:
 ```bash
 T <tool> [args]        # e.g. T lint_drawio fig.drawio --theme theme.yaml   (any tool: --help)
-T unpack ./tidyfigs        # optional: normal folder scripts/ assets/ examples/; then python scripts/<tool>.py
+T unpack ./tidyfigs    # optional: normal folder scripts/ assets/ examples/; then python scripts/<tool>.py
 ```
 In Python: `import drawio_toolkit; drawio_toolkit.setup()` → `from drawio_kit import Diagram`,
 `from figlib import *`, `from drawio_doc import Doc`. Generated build scripts find the library by
@@ -72,11 +71,30 @@ A or B is often followed by C. Ask which mode only if the request is genuinely a
   display math via `d.equation(r"...")` (native MathJax, editable). `raw=True` passes HTML.
 - **Verify by looking**: after every build, view the PNG preview(s) with your image tool; the
   numbers (lint, scores, audits) guide, the visual check decides. Preview approximates draw.io:
-  emoji = grey squares, cylinders/documents = rectangles, no small caps, math via mathtext.
+  emoji = grey squares, no small caps, math via mathtext (MathJax-only macros approximate); step,
+  note, callout, document and cylinder shapes are drawn as outlines; other exotic shapes fall back to
+  rectangles. If one formula shows as raw LaTeX in the preview but the rest render, check it once in
+  draw.io before rewriting the label — don't loop on a previewer artifact.
+- **Print-first sizing**: design at the size it prints. For a 6.5-in full width (thesis, journal
+  double column) build on a **780-px canvas** with `assets/themes/print_780.yaml` (16-px labels →
+  9.6 pt); keep content inside x 12…768 so `fit-page=12` doesn't grow the page. 3.5-in single column
+  → ~420 px. Never draw at 1100 px and shrink: every label falls under 6 pt.
 - **Workspace hygiene**: scratch scripts, probes and crops go in `<workdir>/scratch/`, never next to
   the user's files.
 - **Academic defaults**: white background, no in-figure title (draft a caption instead), ≤ 3 hues +
-  tints, color never the only encoding, one font family, ≤ 6–7 size roles, ≤ ~25 text items.
+  tints (two extra accents such as green/purple only for real extra categories), color never the only
+  encoding, one font family, ≤ 6–7 size roles, ≤ ~25 text items.
+- **Show, don't list.** Users consistently rejected boxes of bullet text ("boring") and panels that
+  pack several encodings into one plot ("confusing"). Prefer: pictograms
+  (`d.pictogram("bridge", cx, cy, 48)`, 290+ names; `T pictograms search WORD` finds one;
+  `picto_flow`, `picto_tile`, `isotype`, `token_row` arrange them), headline numbers in tiles (`kpi_tile`), bars/dot plots for the numbers the
+  text reports (`bar_rows`, `dot_plot`), the actual object the text describes (a tree with the routed
+  path lit, an attention mask, a similarity heatmap, a histogram with the threshold), and side-by-side
+  panels when two methods are compared on the same data. One word per step where possible. A pictogram must
+  show what the thing *is* or *does* (a joint that leaks, a beam on its supports), never decorate; the
+  same idea keeps the same drawing in every figure, slide and video; no code,
+  class, file or tool names (`UnstructuredParser`, `documents.db`, `transforms.py`) unless the user
+  asks — they go in the caption or the text.
 
 ---
 
@@ -218,6 +236,13 @@ Offer mode C for venue-specific polish.
 One deliberate pass: **understand the figure's job → measure at print size → change it to serve that
 job → verify → export.** Never edit before the interview.
 
+**C0 Repair (if needed)**: if `start_enhance` cannot parse the file, run
+`T repair_drawio FIG.drawio -o FIG_fixed.drawio` (control characters from un-raw LaTeX strings —
+`\frac` → form feed, `\text`/`\tau` → TAB, `\bar` → backspace —, escaped quotes, `dashPattern=dash`)
+and enhance the copy; tell the user their original is still broken. Its warnings list labels with a
+bare `<` (`w_{<t}`, `< 0.70`): draw.io silently drops the rest of such labels, so read the **raw
+XML value** for the true content (a threshold, a "< 10" condition) before writing new labels.
+
 **C1 Start**: `T start_enhance path/FIG.drawio [--source-image] [--text] [--artifacts DIR] [--theme]`.
 It discovers context (mode-A work dir: source image, build.py, theme, NOTES; mode-B passage folder:
 passage.md, build.py VARIANTS, CHOSEN.md, caption, INFERRED), detects **hand edits after generation**,
@@ -248,6 +273,11 @@ LAYOUT section, as far as fidelity allows), then `T rebuild WORK --passes fonts,
 **edit** (hand-edited or no build script) — `Doc.load` the figure, make structural changes in Python,
 save to `"<stem>#ENHANCED.drawio"`, then `T enhance FIG -o OUT --theme WORK/theme.yaml --brief WORK/brief.yaml --all`
 (or selected passes). The user's hand edits win: use edit route or ask before rebuilding.
+**redesign** (text-card figures, or the user wants a new look) — write a fresh figlib build script
+from the figure's own content (labels, numbers, edges read from the XML/description), save it as
+`"<stem>#ENHANCED.drawio"`, then run only `--math --fit-page 12` + audit. The `attach` pass only
+attaches arrowed ends of free edges; drawn lines (axes, rules, icon strokes) stay free, but still
+skip `--attach` on scripts that already attach everything with `src`/`tgt`.
 
 **C4 Changes, big to small** (fix catalog REFERENCE §11):
 1. **Print size**: at `width_in` every label ≥ `min_font_pt`; prefer shrinking the canvas/reflowing
@@ -281,6 +311,29 @@ legibility/contrast/math issues.
 caption, changes, accepted/open items, file paths. Vector PDF/SVG need the draw.io CLI; otherwise tell
 the user: draw.io → File → Export as → PDF/SVG, "Crop" checked.
 
+### Batch enhance (many figures, one look)
+
+When the user asks to enhance a whole set ("all figures in the project", "make them look like this
+one"):
+1. **Interview once** for what they share (venue/width, print mode, font, palette, text density) —
+   reuse answers already given in the conversation or memory — and record them in every work dir's
+   brief (a small shell helper that runs `brief … --resolve`, the passes and the audit is worth writing).
+2. **Survey** before promising anything: `start_enhance` every file, a contact sheet of the before
+   images (`T contact_sheet before.png --glob "*_enhance_work/before.png" --cols 2`), the score/width
+   spread, broken files (C0). Tell the user honestly when the job is a redesign, not a pass (text-card
+   figures at 1100–1400 px cannot reach 9 pt without cutting ~⅔ of the text).
+3. **Pilot one figure** end-to-end in the house style and confirm the approach + palette rule + batch
+   size with buttons. One shared theme file (e.g. `print_780.yaml` + accents) for every figure.
+4. **Batches of ~5**: per figure extract the content from the XML (labels, numbers, edge list), pick an
+   active form (REFERENCE §7 "Text-card → active form"), build, audit, view; then one contact sheet per
+   batch + per-figure before/after and the build scripts in the outputs. Report per figure: the active
+   form in one line, and every inferred/illustrative item or source defect.
+5. **Iterate on feedback per figure** ("boring", "confusing", "more images, fewer words, no code"):
+   rebuild only that figure and carry the lesson into the following batches.
+6. Keep one consistent visual grammar across the set: same hue = same role (e.g. purple = gap /
+   rejected / loop), dark navy = the dissertation's own method or chosen path, headline numbers in
+   `kpi` tiles, chapter tags in the accent color on their own line.
+
 ---
 
 ## Gotchas
@@ -292,4 +345,11 @@ the user: draw.io → File → Export as → PDF/SVG, "Crop" checked.
 - Unicode math symbols (∈) may be missing in fonts: use an equation label or words ("λ (0 to 1)").
 - Coordinates read off a uniformly resized view: re-measure (or `coord_scale=(sx, sy)` as a stopgap).
 - Venue presets are typical, not authoritative.
+- `*` in a label is italic markup: write `c^{\ast}`, not `c^*`, inside `\( … \)` too.
+- Writing a long label string through several `str.replace` layers doubles backslashes (`\\(`):
+  math then shows raw. Edit build scripts with exact Python strings or `r"..."`, and grep the result.
+- Unicode arrows/relations (→ ≥) next to LaTeX are flagged by the audit: use words ("to", "then")
+  or LaTeX (`\rightarrow`, `\geq`).
+- Glyphs like ✓ ⋮ ⇒ may be missing from Helvetica in the preview and in print: draw them (dots,
+  lines) or use words.
 - More symptoms → fixes: REFERENCE §15.
