@@ -205,7 +205,7 @@ d.edge([], src="star_A", tgt="star_B", arrow=None, dashed=True)                 
 with d.group("points_front"):                                                            # 4 points in front
     for x, y in pts[1::2]: d.dot(x, y, 4.5, fill="neutral", stroke="text", stroke_opacity=25)
 for p in ([(152, 165), (152, 465)], [(152, 165), (330, 110)], ...): d.line(p, sw="normal")  # 5 front edges
-d.text("{secondary|**CHUNK A:**} Sound\nConcrete Pavement\n(3,072-D Vector)", 128, 160)       # 6 text last
+d.text("{secondary|**CHUNK A:**} We\nsat on the bank\n(3,072-D Vector)", 128, 160)       # 6 text last
 arr = dict(route="curved", sw="normal", head_size=7)
 d.arrow([(205, 150), (275, 160), (281, 265)], **arr)          # middle point = curve CONTROL point
 d.callout(455, 475, 235, 100, "**Topological Mismatch:**\nLinear distance metrics often\ncut through …",
@@ -462,7 +462,7 @@ committing to the rest.
 
 **Per-figure loop** (kept in a 15-line shell helper):
 ```bash
-s=fig_2_7_topic_modeling_trajectory; W=${s}_enhance_work; cp house_theme.yaml $W/theme.yaml
+s=fig_2_7_history; W=${s}_enhance_work; cp house_theme.yaml $W/theme.yaml
 T brief $W --set target.venue=thesis --set target.column=double --set target.print_mode=color \
   --set style.font=Helvetica --set content.text_density=shorten --set content.fidelity=redesign --resolve
 python redesign/$s.py                                   # writes "$s#ENHANCED.drawio"
@@ -475,11 +475,11 @@ eaten text after a bare `<` (a residual threshold of 0.70, "fewer than 10 chunks
 
 **Active forms that worked** (before → after):
 - topic-model generations with C_V / TD numbers in bullets → three rows with paired horizontal bars
-  (`bar_rows`-style), the dissertation's method as the dark row;
-- "gaps → hypotheses" list → purple gap boxes feeding a navy chapter spine (Ch. 3–6 badges) with one
-  `kpi` number per hypothesis (0.0 % hallucinations, 0.91 diversity, 94.6 % top-1, 82.4 % retrieval);
+  (`bar_rows`-style), the author's method as the dark row;
+- "gaps → hypotheses" list → purple gap boxes feeding a navy chapter spine with one
+  `kpi` number per hypothesis;
 - LR vs MLP probe scatter with five overlaid encodings ("very confusing") → two panels of the same
-  points, dashed hyperplane vs folded boundary, misclassified points ringed, `P = 0.51` vs `P_A = 0.88`
+  points, dashed hyperplane vs folded boundary, misclassified points ringed, probabilities
   from the source, accuracies as a zoomed `dot_plot` with the latency column;
 - transformer branches → attention-mask grids (full / lower-triangular / encoder + causal decoder);
 - text-representation eras → one geometry glyph per era (axes, cloud, cone, isotropic circle);
@@ -497,8 +497,8 @@ for (px, name, sub, bnd, eq, lr) in panels:      # lr: linear probe panel?
         for p in intr: q = T(p); d.dot(q[0], q[1], r=8, fill="none", stroke="text", sw="normal")
     d.line([T(q) for q in bnd], color="text", sw="thick", dashed=lr)
     d.text(eq, px + PW - 10, PY + PH - 18, anchor="e", size="label")
-dot_plot(d, 236, 600, RY + 30, [("ProbeLR, CPU", 89.2, 87.5, "0.12 ms"), ("ProbeMLP, CPU", 96.4, 94.8, "0.45 ms"),
-         ("GPT-4o-mini teacher", 97.1, 95.6, "1,250 ms")], 85, 100, ticks=(85, 90, 95, 100),
+dot_plot(d, 236, 600, RY + 30, [("Straight line", 88, 86, "0.1 ms"), ("Folded boundary", 95, 93, "0.5 ms"),
+         ("Large model", 97, 95, "1,200 ms")], 85, 100, ticks=(85, 90, 95, 100),
          highlight=1, right_col=700)
 ```
 
