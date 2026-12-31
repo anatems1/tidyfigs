@@ -78,3 +78,29 @@ def test_enhance_mode_starts(env, tmp_path):
     T(env, "start_enhance", fig)
     work = tmp_path / "fig_enhance_work"
     assert (work / "brief.yaml").exists() and (work / "questions.md").exists()
+
+
+def test_pictograms_are_native_and_render(env, tmp_path):
+    assert "leak" in T(env, "pictograms", "search", "joint").stdout
+    T(env, "pictograms", "sheet", tmp_path / "s.svg", "beam", "bridge")
+    assert (tmp_path / "s.svg").read_text(encoding="utf-8").count("<g ") == 2
+    T(env, "unpack", tmp_path / "fw")
+    out = tmp_path / "H.drawio"
+    subprocess.run([sys.executable, tmp_path / "fw" / "examples" / "H_pictogram_explainer.py", "--out", out],
+                   env=env, check=True, capture_output=True)
+    xml = out.read_text(encoding="utf-8")
+    assert xml.count("shape=stencil(") == 12 and "Cosine similarity 1.00" in xml
+    lint = T(env, "lint_drawio", out, "--theme", tmp_path / "fw" / "assets" / "themes" / "tidytools.yaml").stdout
+    assert "0 errors" in lint and "'pictogram': 12" in lint
+    T(env, "render_preview", out, "-o", tmp_path / "H.png")
+
+
+def test_every_pictogram_path_is_simple():
+    """Consumers (video, plots) read only absolute M, L, C, Z; a stencil gives back what went in."""
+    import re
+    sys.path.insert(0, os.path.join(ROOT, "src", "scripts"))
+    import pictograms as P
+    for n, p in P.load().items():
+        assert p["d"] and all(re.fullmatch(r"[MLCZ0-9 .\-]+", d) for d in p["d"]), n
+        paths, size = P.read_stencil(P.stencil(n))
+        assert len(paths) == len(p["d"]) and size == (24.0, 24.0), n

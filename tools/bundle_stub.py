@@ -17,7 +17,8 @@ TOOLS (python drawio_toolkit.py <tool> --help for options)
   image mode : new_build  inspect_image  iterate  compare
   text mode  : analyze_text  new_figures  prototype  finalize
   enhance    : start_enhance  brief  rebuild  enhance  audit_drawio  report
-  shared     : render_preview  lint_drawio  faithful
+  shared     : render_preview  lint_drawio  faithful  repair_drawio  contact_sheet
+               pictograms [search WORD | sheet OUT.svg]
   libraries  : drawio_kit (builder)  figlib (figure components)  drawio_doc (edit existing files)
 
 Cache dir: $DRAWIO_TOOLKIT_HOME, else ~/.cache/drawio_toolkit/<version>-<hash>, else a temp dir.
@@ -30,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 
-VERSION = "2.0"
+VERSION = "2.2"
 FILES = {}
 
 # @@BUNDLED_FILES@@

@@ -274,11 +274,23 @@ def pass_align(doc, log, tol=3.0):
 
 
 def pass_attach(doc, log, tol=8.0):
-    verts = [v for v in doc.vertices() if not v.is_text and not v.is_image and v.abs_geo() and v.abs_geo()[2] > 1]
+    def _invisible(v):   # label-only boxes (no fill, no stroke) must never capture an axis/arrow end
+        st = v.el.get("style") or ""
+        return ("fillColor=none" in st or "fillColor" not in st) and ("strokeColor=none" in st)
+    verts = [v for v in doc.vertices() if not v.is_text and not v.is_image and not _invisible(v)
+             and v.abs_geo() and v.abs_geo()[2] > 1]
     n = 0
     for e in doc.edges():
+        st = e.el.get("style") or ""
+        heads = {"source": "startArrow=" in st and "startArrow=none" not in st,
+                 "target": "endArrow=none" not in st}
+        both_free = not e.el.get("source") and not e.el.get("target")
         for side, ptag in (("source", "sourcePoint"), ("target", "targetPoint")):
             if e.el.get(side):
+                continue
+            # drawn lines (axes, icon strokes, rules) are not connectors: only attach an end that
+            # carries an arrowhead, or the free end of an edge already attached at the other end
+            if both_free and not heads[side]:
                 continue
             g_el = e.geo_el
             p = next((p for p in (g_el.findall("mxPoint") if g_el is not None else []) if p.get("as") == ptag), None)

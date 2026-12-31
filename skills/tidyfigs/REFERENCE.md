@@ -51,6 +51,12 @@ Print arithmetic: printed pt = px × (width_in × 72 / canvas_px). A 1000-px can
 0.47 pt (body 13 px ≈ 6 pt is too small for most venues → narrow the canvas, don't inflate fonts).
 
 ---
+**Print-first preset** `assets/themes/print_780.yaml`: same navy/blue/gray roles plus optional
+`green` `#2e7b5a` and `purple` `#8a4f9e` accents (white text ≥ 4.5:1, separable from blue under
+deuteranopia), `label = small = 16`, `body = 17`, `kpi = 28` (headline numbers). Use it on a 780-px
+canvas for 6.5-in printing (16 px × 468 / 780 = 9.6 pt). Rule of thumb for any width:
+`canvas_px ≤ label_px × width_in × 72 / min_pt`.
+
 ## 2. drawio_kit API
 
 ```python
@@ -93,7 +99,9 @@ SHAPES key or raw base style.
 d.text(s, x, y, *, w=None, h=None, anchor="center", size="body", font=None, color="text", bold=False,
        italic=False, underline=False, align=None, valign="middle", wrap=False, rotation=0, opacity=None,
        id=None, raw=False, pad=4, extra=None)
-d.icon(glyph, cx, cy, size=24, **text_kw)          # emoji / unicode placeholder
+d.pictogram(name, cx, cy, size=48, *, color="primary", sw=None, fill="none", fill_opacity=None, opacity=None)
+                                                   # line pictogram: native stencil, recolourable in draw.io
+d.icon(glyph, cx, cy, size=24, **text_kw)          # emoji / unicode placeholder (last resort)
 d.equation(latex, x, y, *, w=None, h=None, anchor="center", size="body", color="text", align=None,
            opacity=None, id=None, pad=8, extra=None)   # native $$latex$$ label, auto-sized via mathtext
 ```
@@ -169,6 +177,14 @@ raw values. Style strings for hand edits: `Diagram(10, 10, theme=…)._shape_sty
 |---|---|
 | `NODE, SOFT, DARK, MUTED, GHOST` | presets for `d.rect(..., **NODE)`: NODE white + primary outline (default step/entity) · SOFT secondary tint (second category) · DARK primary fill, white text (emphasis/outputs) · MUTED neutral tint, dashed (context, moderators) · GHOST no fill, dashed neutral (group frames); `style(NODE, size="label")` copies with overrides |
 | `pill(d, cx, y, text, w=200, h=34, fill="primary")` | rounded column/stage header |
+| `kpi_tile(d, x, y, w, h, big, label, sub=None, hue="secondary")` | headline-result tile: big bold number (size `kpi`) + bold label + "from → to" line; 2–4 in a row |
+| `bar_rows(d, x, y, rows, label_w=96, bar_w=220, row_h=26, value_fmt="{:.1%}", highlight=None)` | label · bar on a light track · right-aligned value; `rows=[(label, 0..1)]` → y after last row |
+| `dot_plot(d, x0, x1, y, rows, lo, hi, ticks=(), highlight=None, right_col=None)` | close values on an honest zoomed axis: filled/hollow dots joined by a bar per row, tick labels, optional right text column (latency) |
+| `icon(d, kind, cx, cy, col="primary", s=1.0)` | pictograms from primitives (~44 px): `page pages book person funnel snow globe xmark db magnifier table image clipboard warning`; white-on-navy inside a DARK circle with `col="background"`; any other name comes from the shared set |
+| `picto_tile(d, x, y, w, h, name, label, sub=None, hue="secondary")` | tinted tile: pictogram, bold label, small line |
+| `picto_flow(d, x0, x1, y, steps, r=28, highlight=None, numbered=False)` | pictograms in circles on a track with attached arrows; `steps=[(name, label[, sub])]` → circle ids |
+| `isotype(d, x, y, name, k, n, cols=10, size=26)` | "k of n" as pictograms (first k in colour) → height |
+| `token_row(d, x, y, tokens, marks={}, max_w=None)` | words as chips; `marks={word or index: hue}` → boxes |
 | `badge(d, cx, cy, n, r=13)` | numbered circle |
 | `lane(d, x, y, w, h, title, band_w=38)` | swimlane with rotated title band → content box |
 | `connect(d, a, b, side="h"\|"v", **edge_kw)` | arrow between mid-sides of two vertices |
@@ -250,6 +266,8 @@ keep|drop|itemized, photos, caption_mode, caption, merge_from_prototypes, allowe
 | report | `WORK [--export pdf,svg,png] [--dpi 300]` |
 | render_preview | `FILE.drawio [-o PNG] [--scale S] [--width W] [--dpi 300] [--engine kit\|drawio]` |
 | lint_drawio | `FILE.drawio [--theme T] [--scale S] [--json OUT]` (exit 1 on errors) |
+| repair_drawio | `FILE.drawio … [-o FIXED.drawio] [--check]` restores LaTeX escapes turned into control chars, `\"` quotes, invalid dash tokens; warns about labels with a bare `<` whose tail draw.io drops |
+| contact_sheet | `OUT.png FILES… [--glob PATTERN] [--cols 2] [--width 780]` one overview PNG of many .drawio/.png (batch reviews) |
 
 Lint checks: structure, data URIs, theme drift (colors/fonts/sizes/strokes), text overflow,
 overlapping text/shapes, text crossing borders, near-miss alignment (1–3 px), uneven gaps, widths
@@ -315,9 +333,17 @@ density ≈ source grid lines. Points on a surface: split behind/front groups ar
 
 **6.11 Photos.** Crop exactly at the photo border; crop only the pictorial part, rebuild text natively.
 
-**6.12 Icons** (preference): draw.io library shape (`mxgraph.aws4/azure/kubernetes/cisco/flowchart/basic.*`)
+**6.12 Icons** (preference): shared pictogram (`d.pictogram`, see 6.12a) → draw.io library shape (`mxgraph.aws4/azure/kubernetes/cisco/flowchart/basic.*`)
 → geometric rebuild (gear = star + circle, `document`, `cylinder`, `actor`) → emoji `icon` placeholder
 → `image_crop`. Report which.
+
+**6.12a Pictograms.** `assets/pictograms.json`: 290+ names on a 24-grid, one line style, drawn as native draw.io
+stencils (stroke colour, width, size editable by hand; lint counts them as `pictogram`).
+`T pictograms` lists them, `T pictograms search water joint` finds by tag, `T pictograms sheet all.svg` shows them.
+Sizes: 26–30 px beside a label, 40–56 px as the picture of a tile, 28-px circle radius on a track. Domain
+drawings included: `beam column frame i-beam truss rebar concrete-cylinder pavement joint crack leak drain`,
+`word-bag token vector angle neural-net`. Your own: `pictograms.load("my.json")` with `{"name": {"d": ["M…"], "tags": []}}`.
+From Python without draw.io: `pictograms.svg(name, size, color)`, `pictograms.polylines(name)` (matplotlib).
 
 **6.13 Callouts, legends, tables, timelines.** `d.callout(1164, 478, 176, 76, "**RAG target:** …",
 tip=(1228, 384), base_at=1232)`; legend rows = 12-px swatch rect + `anchor="w"` label every 22 px;
@@ -357,6 +383,27 @@ structure; strong second structure → two + one.
 Genuinely different = different reading direction/topology, level of detail, or lens (mechanism vs
 meaning vs trade-off). Same theme, fonts, vocabulary across all three — the user chooses structure.
 
+### Text-card → active form (mode C redesigns, learned on a 30-figure thesis batch)
+
+| The original shows… | Redraw it as… |
+|---|---|
+| N columns of bullet cards (eras, paradigms, generations) | the axis the cards share: Gantt timeline on a year axis; a geometry glyph per column (orthogonal axes → dense cloud → anisotropy cone → isotropic circle); attention-mask grids for architectures |
+| cards that each list numbers (C_V, TD, accuracies) | horizontal bars beside each row (`bar_rows`), zoomed dot plot for close values (`dot_plot`), or `kpi_tile`s for the 2–4 headline gains |
+| gaps → hypotheses / problem → solution lists | gap boxes (one accent hue) feeding a chapter spine (numbered badges on a vertical line) with one headline number per row |
+| chapter × function matrix hidden in bullets | a grid: rows = chapters, columns = functions, flow arrows over the column headers |
+| a pipeline of text boxes | infographic: illustrated source tiles → icon circles on a track (one word + one number each) → output icon (database stack) |
+| a router / classifier description | the taxonomy tree itself with the routed path highlighted and the structured output underneath; residual/loop in a dashed accent |
+| "linear vs non-linear probe" in one cluttered scatter | two side-by-side panels of the **same** points (straight vs folded boundary, misclassified points ringed), results as a dot plot below |
+| entailment / softmax / gating steps | the probabilities as bars against a dashed threshold τ, winner highlighted |
+| a distribution screening rule | histogram (bins coloured by side of τ) + fitted curve + μ and τ lines; counts in tiles |
+| a loop described in text (recursion, re-indexing) | an actual drawn loop: decision rhombus, dashed accent return arrow with the condition as its label |
+| a UI description | a device mockup in the house palette (status bar, 3 columns, confidence bars, buttons) |
+| two retrieval strategies | two lanes with icons (vectorstore drum, similarity bars, ranked list, page stack vs probe net, softmax, taxonomy gate, tagged pages) |
+
+Rules that came with it: keep every number the source states, invent none (illustrative positions/
+shapes → say so); if a count would be invented ("misclassified: 5"), use the source's own numbers
+instead (P = 0.51 vs P_A = 0.88); one accent hue per meaning across the whole set.
+
 ---
 ## 8. Equations and math
 
@@ -367,6 +414,10 @@ meaning vs trade-off). Same theme, fonts, vocabulary across all three — the us
   \text \lVert\rVert \sum \int \left(\right) \cdot \in \leq`). MathJax-only (`\color \textcolor
   \boldsymbol cases \underbrace`) render in draw.io but preview approximately — prefer splitting
   into terms over `\underbrace`.
+- Preview notes: inline `\( … \)` may contain spaces (kept atomic when wrapping); `\ge \le \ne` are
+  mapped to `\geq \leq \neq` for mathtext; `\(` inside a string that went through extra escaping
+  becomes `\\(` and shows raw — grep the build script. Keep inline formulas short enough to sit on one
+  line (wrap happens on rendered width).
 - Color-code by giving each term its own label with `color=` (positions known, lint can check).
 - Once a figure has any LaTeX, write every symbol in LaTeX (audit flags Unicode λ θ ≤ next to LaTeX).
   Plain figures may use Unicode; "λ ∈ [0, 1]" → "λ (0 to 1)" if ∈ is missing from the font.
@@ -472,7 +523,10 @@ edits — structural changes are far easier; otherwise **edit** (`drawio_doc` + 
 | low-res photo crop | `d.image_file` from a higher-res original | set the cell's `image=` |
 | tall figure for single column | reflow side by side / two-row grid | usually rebuild |
 | decorative elements | drop unless meaningful | `doc.remove` |
-| static cards / text-heavy columns | transform into an active figure (§8 active demonstrations; §7 matrix/metric/plate/DAG families) | rebuild strongly recommended |
+| static cards / text-heavy columns | transform into an active figure (§8 active demonstrations; §7 matrix/metric/plate/DAG families; §7 "Text-card → active form") | rebuild strongly recommended |
+| figure 1100–1400 px wide, labels 4–6 pt at print | redesign on a 780-px canvas (`print_780` theme) and cut text to key phrases | same (redesign) |
+| file will not parse | — | `T repair_drawio FIG -o FIXED` first |
+| label content cut off in draw.io (`IF CONFIDENCE` with no number) | read the raw XML value: bare `<` ate the rest; write `&lt;`/words or LaTeX | same |
 
 Active transformations: V ≈ W × H bullets → populated grids with highlighted row/column + dot-product
 trace and non-negativity/sparsity note; distance-metric prose → 2-D frame (e₁, e₂), unit arc, θ vs
@@ -599,3 +653,8 @@ verticalAlign=top;aspect=fixed`). Layers: `<mxCell id="L2" parent="0"/>`; prefer
 | `boxes` merges shapes | touching shapes → zoom + numeric probes |
 | unusual shape previews as rectangle | renderer fallback → check in draw.io; labels/connectors still compared |
 | overflow after `--sizes` | widen boxes / reflow; audit reports "label … wider than the box" |
+| `not well-formed (invalid token)` on load | control chars from un-raw LaTeX (`\frac` → `\x0c`) → `T repair_drawio` |
+| axis / divider / arrow suddenly bends to a label after `enhance --attach` | pre-2.1 attach snapped free lines to label boxes → update the toolkit; free lines without arrowheads are no longer attached |
+| page wider than planned after `fit-page` | content beyond x = canvas − margin (value text right of a bar, a wide equation) → shrink bar scale or move the text inside |
+| one formula raw in the preview, others fine | spaces/escaping (fixed in 2.1) or a MathJax-only macro → check in draw.io once, then move on |
+| `**…**` / `*…*` showing literally or italics appearing | unbalanced `*` (e.g. `c^*`) → `\ast` |

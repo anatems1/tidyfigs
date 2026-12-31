@@ -201,7 +201,11 @@ def main():
         from drawio_kit import Theme
         yaml.safe_dump(Theme.load(theme_src).to_dict(), open(theme_dst, "w", encoding="utf-8"), sort_keys=False, allow_unicode=True)
 
-    doc = Doc.load(fig)
+    try:
+        doc = Doc.load(fig)
+    except Exception as e:   # typically control chars from un-raw LaTeX strings (\frac -> form feed)
+        sys.exit(f"cannot parse {fig}: {e}\n  run:  python drawio_toolkit.py repair_drawio "
+                 f"\"{fig}\" -o \"<fixed>.drawio\"   then start_enhance on the repaired copy")
     inv = inventory(doc)
     inferred, caption = [], ""
     build_path = art.get("build") if art and os.path.exists(art.get("build", "")) else ""

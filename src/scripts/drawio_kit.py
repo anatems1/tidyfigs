@@ -417,6 +417,8 @@ def latex_for_preview(latex):
     t = re.sub(r"\\(?:textcolor|color)\{[^}]*\}\{((?:[^{}]|\{[^{}]*\})*)\}", r"\1", t)
     t = re.sub(r"\\color\{[^}]*\}", "", t)
     t = t.replace(r"\text{", r"\mathrm{").replace(r"\operatorname{", r"\mathrm{")
+    # MathJax accepts \ge \le \ne; mathtext only knows \geq \leq \neq
+    t = re.sub(r"\\(ge|le|ne)(?![a-zA-Z])", lambda m: "\\" + m.group(1) + "q", t)
     t = t.replace(r"\lVert", r"\Vert").replace(r"\rVert", r"\Vert").replace(r"\displaystyle", "")
     # $$...$$ is display style in MathJax: show fractions full size like MathJax does
     t = re.sub(r"\\(?<![dt])frac", r"\\dfrac", t.replace(r"\tfrac", r"\frac").replace(r"\dfrac", r"\frac"))
@@ -598,6 +600,18 @@ class Diagram:
         """Any named shape: star, triangle, rhombus, hexagon, cylinder, document, cloud, ... (see SHAPES)
         or a raw draw.io base style such as 'shape=mxgraph.aws4.lambda'."""
         return self.rect(x, y, w, h, label, shape=kind, **kw)
+
+    def pictogram(self, name, cx, cy, size=48, *, color="primary", sw=None, fill="none", fill_opacity=None,
+                  opacity=None, id=None):
+        """Line pictogram from the shared set (see pictograms.py: 290+ names, search by word), centred on (cx, cy).
+        A native draw.io stencil: colour, line width and size stay editable. sw: px or a role (default size/14)."""
+        import pictograms
+        st = self._shape_style(fill, color, "normal", False, False, None, opacity, fill_opacity)
+        st["strokeWidth"] = self.theme.stroke(sw) if isinstance(sw, str) else round(sw or size / 14, 2)
+        st.update(html="1", aspect="fixed")
+        st.pop("rounded", None)
+        return self._add_vertex(id or f"picto_{name}", cx - size / 2, cy - size / 2, size, size,
+                                "shape=" + pictograms.stencil(name), st)
 
     def ellipse(self, x, y, w, h, label="", **kw):
         return self.rect(x, y, w, h, label, shape="ellipse", **kw)

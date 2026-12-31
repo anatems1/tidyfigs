@@ -120,7 +120,7 @@ def lint(path, theme_path=None, scale=1.0, max_items=25):
             continue
         x, y, w, h = g
         kind = ("group" if "group" in tokens else "text" if "text" in tokens else
-                "image" if kv.get("shape") == "image" else kv.get("shape") or next((t for t in tokens if t in ("ellipse", "rhombus", "triangle")), "rect"))
+                "image" if kv.get("shape") == "image" else "pictogram" if (kv.get("shape") or "").startswith("stencil(") else kv.get("shape") or next((t for t in tokens if t in ("ellipse", "rhombus", "triangle")), "rect"))
         kinds[kind] += 1
         rot = abs(fnum(kv, "rotation", 0)) % 180
         bx, by, bw, bh = (x + w / 2 - h / 2, y + h / 2 - w / 2, h, w) if 45 < rot < 135 else (x, y, w, h)
@@ -180,7 +180,7 @@ def lint(path, theme_path=None, scale=1.0, max_items=25):
     for c in verts:
         tokens, kv = parse_style(c.get("style"))
         g = ag(c.get("id"))
-        if not g or "group" in tokens or "text" in tokens or kv.get("shape") == "image":
+        if not g or "group" in tokens or "text" in tokens or kv.get("shape") == "image" or (kv.get("shape") or "").startswith("stencil("):
             continue
         if g[2] >= 14 and g[3] >= 14 and kv.get("fillColor", "") != "none" or (g[2] >= 14 and g[3] >= 14 and kv.get("strokeColor") not in (None, "none")):
             boxes.append((c.get("id"), g))
@@ -210,7 +210,7 @@ def lint(path, theme_path=None, scale=1.0, max_items=25):
     for c in verts:
         tokens, kv = parse_style(c.get("style"))
         g = ag(c.get("id"))
-        if not g or "group" in tokens or "text" in tokens or kv.get("shape") == "image":
+        if not g or "group" in tokens or "text" in tokens or kv.get("shape") == "image" or (kv.get("shape") or "").startswith("stencil("):
             continue
         if g[2] >= 14 and g[3] >= 14:
             shapes.append((c.get("id"), g))

@@ -1,12 +1,17 @@
-# tidyfigs
-
-**Editable, publication-grade draw.io figures for academic papers — from an image, from your text, or from a diagram you already have.**
-
-tidyfigs is a [Claude skill](https://docs.claude.com/en/docs/agents-and-tools/agent-skills/overview) plus a Python toolkit. It never traces pixels or rasterizes text: every figure is built as native draw.io objects from a small Python *build script*, so boxes, arrows, labels and equations stay editable in draw.io / diagrams.net, and the whole figure can be regenerated or re-themed in one command.
+<p align="center"><img src="docs/brand/tidyfigs-banner.png" width="820" alt="tidyfigs: editable, publication-grade figures"></p>
 
 [![CI](https://github.com/anatems1/tidyfigs/actions/workflows/ci.yml/badge.svg)](https://github.com/anatems1/tidyfigs/actions/workflows/ci.yml)
-![Python](https://img.shields.io/badge/python-3.9%2B-blue)
-![License](https://img.shields.io/badge/license-MIT-green)
+![Python](https://img.shields.io/badge/python-3.9%2B-2f6fd0)
+![License](https://img.shields.io/badge/license-MIT-16263f)
+
+**Editable draw.io figures for academic papers: from an image, from your text, or from a diagram you already have.**
+
+tidyfigs is a [Claude skill](https://docs.claude.com/en/docs/agents-and-tools/agent-skills/overview) plus a Python toolkit. It never traces pixels or rasterizes text. Every figure is built as native draw.io objects from a small Python *build script*, so boxes, arrows, labels, pictograms and equations stay editable in draw.io / diagrams.net, and one command regenerates or re-themes the whole figure.
+
+<p align="center">
+  <img src="docs/images/pictogram-explainer.png" width="700" alt="Two sentences with opposite meaning, drawn as a beam on a column and a column on a beam, become the same count vector">
+  <br><em>Built by <a href="src/examples/H_pictogram_explainer.py">one 40-line script</a>. The counts and the cosine are computed, not typed.</em>
+</p>
 
 | Mode | You give it | You get |
 |---|---|---|
@@ -47,7 +52,7 @@ The installable skill is the folder [`skills/tidyfigs/`](skills/tidyfigs) — fo
 | `SKILL.md` | the workflow Claude follows (modes, rules, stopping criteria) |
 | `REFERENCE.md` | full API, figure catalog, style guide, fix catalog, troubleshooting |
 | `EXAMPLES.md` | worked examples worth copying |
-| `drawio_toolkit.py` | **all** code (20 scripts, themes, templates, examples) in one self-unpacking file |
+| `drawio_toolkit.py` | **all** code (23 scripts, themes, templates, examples) in one self-unpacking file |
 
 The skill needs **code execution** in whatever Claude surface you use.
 
@@ -176,6 +181,27 @@ T prototype tidyfigs/examples/D_equation                               # text-mo
 
 ---
 
+## Pictograms
+
+293 line pictograms in one style, placed as native draw.io stencils: click one in draw.io and change its colour, line width or size.
+
+<p align="center"><img src="docs/images/pictograms.png" width="820" alt="A sample of the pictogram set"></p>
+
+```bash
+T pictograms                     # all names
+T pictograms search water joint  # find by word
+T pictograms sheet all.svg       # look at them
+```
+
+```python
+d.pictogram("bridge", 80, 60, 48, color="secondary")
+picto_flow(d, 60, 700, 50, [("file-text", "read"), ("scissors", "split"), ("calculator", "count")], highlight=2)
+```
+
+Most shapes are [Lucide](https://lucide.dev) icons (ISC); the civil-engineering and text-analysis ones were drawn for this project. tidyclips and tidyalgos use the same set, so a paper, its poster and its video share their drawings.
+
+---
+
 ## Themes and venues
 
 A theme is a small YAML/TOML/JSON file of roles:
@@ -188,7 +214,7 @@ strokes: {thin: 1, normal: 1.5, thick: 2}
 opacity: {tint: 18, soft: 35}
 ```
 
-Bundled presets: navy default, **Okabe–Ito** (color-blind safe) and **grayscale**. Venue presets (generic, IEEE, Elsevier, Springer LNCS, thesis, slides) set column widths and minimum printed font sizes — they are typical values, so check them against your venue's author guidelines.
+Bundled presets: navy default, **tidytools** (ink, one accent, amber highlight), **print_780** (text sizes for a 6.5-in column), **Okabe–Ito** (color-blind safe) and **grayscale**. Venue presets (generic, IEEE, Elsevier, Springer LNCS, thesis, slides) set column widths and minimum printed font sizes — they are typical values, so check them against your venue's author guidelines.
 
 ---
 
@@ -258,6 +284,14 @@ python tools/package_skill.py           # dist/tidyfigs.zip for a release
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Keep `SKILL.md` and `REFERENCE.md` in step with the code — they are the instructions Claude follows.
+
+---
+
+## The tidytools family
+
+<img src="docs/brand/tidytools-logo.svg" width="56" align="left" alt="tidytools logo">
+
+Four tools with one idea: the script is the source, everything it makes can be edited, and every number can be traced. They share this toolkit, the pictograms and the `tidytools` theme. **tidyfigs** makes figures, **tidyclips** narrated videos, **tidyalgos** algorithm studies, **tidydrafts** documents. The logos come from [`tools/brand.py`](tools/brand.py).
 
 ---
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.3 (toolkit 2.2), 2026-12-31
+
+- **Pictograms:** 293 line pictograms in one style, placed with `d.pictogram(name, cx, cy, size)` as native draw.io
+  stencils. `T pictograms` lists, searches and shows them. The previewer and the linter understand stencils.
+- **Components:** `picto_flow`, `picto_tile`, `isotype`, `token_row`; `icon()` accepts every pictogram name.
+- **Theme `tidytools`** and `tools/brand.py`: one look and one set of logos for tidyfigs, tidyclips, tidyalgos, tidydrafts.
+- **Example** `H_pictogram_explainer.py`.
+
+## 0.0.2 (toolkit 2.1), 2026-10-25
+
+Was only in the release zip; now in `src/`.
+
+- Infographic components (`kpi_tile`, `bar_rows`, `dot_plot`, `icon`), `print_780` theme, example G.
+- New tools `repair_drawio` (files that no longer parse) and `contact_sheet` (many figures on one page).
+- Batch workflow for enhancing a whole set of figures; previewer draws steps, notes, callouts, cylinders.
+
 ## 0.0.1 — first public release
 
 - Published as **tidyfigs**.
