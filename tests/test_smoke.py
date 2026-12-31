@@ -104,3 +104,25 @@ def test_every_pictogram_path_is_simple():
         assert p["d"] and all(re.fullmatch(r"[MLCZ0-9 .\-]+", d) for d in p["d"]), n
         paths, size = P.read_stencil(P.stencil(n))
         assert len(paths) == len(p["d"]) and size == (24.0, 24.0), n
+
+
+@pytest.mark.parametrize("name", ["05_blurry_jpeg", "I_flatten_the_curve", "J_water_cycle", "K_attention"])
+def test_showcase_examples_build_without_errors(env, tmp_path, name):
+    ex = os.path.join(ROOT, "src", "examples", name + ".py")
+    out = tmp_path / (name + ".drawio")
+    subprocess.run([sys.executable, ex, "--out", out], env=env, check=True, capture_output=True)
+    assert "0 errors" in T(env, "lint_drawio", out).stdout
+
+
+def test_flowchart_cleanup_attaches_every_arrow(env, tmp_path):
+    sys.path.insert(0, os.path.join(ROOT, "src", "scripts"))
+    from drawio_doc import Doc
+    src, out = tmp_path / "m.drawio", tmp_path / "clean.drawio"
+    subprocess.run([sys.executable, os.path.join(ROOT, "src", "examples", "M_messy_flowchart.py"), "--out", src], env=env, check=True, capture_output=True)
+    T(env, "enhance", src, "-o", out, "--theme", os.path.join(ROOT, "src", "assets", "themes", "tidytools.yaml"), "--all", "--to-theme", "--flowchart")
+    before, after = Doc.load(str(src)), Doc.load(str(out))
+    assert not any(e.el.get("source") for e in before.edges())
+    assert len(after.edges()) == 7 and all(e.el.get("source") and e.el.get("target") for e in after.edges())
+    assert [v.plain for v in before.vertices()] == [v.plain for v in after.vertices()]
+    top = {v.plain: v.abs_geo()[1] + v.abs_geo()[3] / 2 for v in after.vertices() if not v.is_text}
+    assert len({round(top[t], 1) for t in ("Submit paper", "Editor reads it", "Two reviewers", "Good enough?", "Publish!")}) == 1

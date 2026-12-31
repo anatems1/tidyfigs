@@ -134,6 +134,8 @@ d.polygon(pts, *, fill="neutral", stroke="none", fill_opacity=None, stroke_opaci
           smooth=False, closed=True, dash=None, id=None)      # smooth = Catmull-Rom through points
 d.svg_layer(polys, id=None, pad=2)   # [{"pts": [...], "closed", "smooth", "fill", "fill_opacity", "stroke",
                                      #   "stroke_opacity", "sw", "dash"}, {"circle": (cx, cy, r), ...}]
+d.freeform(pts, *, smooth=False, closed=True, fill="neutral", stroke="none", sw="normal", id=None, **kw)
+                                     # any outline as ONE native stencil: gradient, opacity, dash; smooth=True → curves
 d.surface_mesh(back, front, *, nu=30, nv=14, bulge=0.0, fill="secondary", fill_opacity="tint", line="primary",
                line_opacity=55, line_width="hairline", outline="primary", id=None)
 ```
@@ -261,7 +263,7 @@ keep|drop|itemized, photos, caption_mode, caption, merge_from_prototypes, allowe
 | start_enhance | `FIG.drawio [--source-image] [--text] [--artifacts DIR] [--theme T] [--suffix "#ENHANCED"]` |
 | brief | `WORK --set key=value … [--resolve]` |
 | rebuild | `WORK [--passes all\|fonts,sizes,…,fit-page=12] [--no-check]` → `#ENHANCED`, fidelity/faithfulness, audit |
-| enhance | `FIG [-o OUT] --theme T --brief B [--colors --fonts --sizes --strokes --align --attach --math --fit-page M \| --all] [--map "#hex=role@op" …] [--add-roles] [--to-theme] [--update-theme] [--family F] [--tol PX] [--log MD]` |
+| enhance | `FIG [-o OUT] --theme T --brief B [--colors --fonts --sizes --strokes --align --attach --math --fit-page M \| --all] [--flowchart] [--map "#hex=role@op" …] [--add-roles] [--to-theme] [--update-theme] [--family F] [--tol PX] [--log MD]` |
 | audit_drawio | `FIG [--brief B] [--theme T] [--out-dir D] [--tag after] [--width-in W] [--min-pt P] [--reference ORIG]` |
 | report | `WORK [--export pdf,svg,png] [--dpi 300]` |
 | render_preview | `FILE.drawio [-o PNG] [--scale S] [--width W] [--dpi 300] [--engine kit\|drawio]` |
@@ -654,6 +656,7 @@ verticalAlign=top;aspect=fixed`). Layers: `<mxCell id="L2" parent="0"/>`; prefer
 | unusual shape previews as rectangle | renderer fallback → check in draw.io; labels/connectors still compared |
 | overflow after `--sizes` | widen boxes / reflow; audit reports "label … wider than the box" |
 | `not well-formed (invalid token)` on load | control chars from un-raw LaTeX (`\frac` → `\x0c`) → `T repair_drawio` |
+| messy box-and-arrow chart: loose arrows, unequal boxes, uneven gaps | `enhance FIG --all --to-theme --flowchart` (attaches both ends, equalises, lines up, one arrow style; not for plots or drawings) |
 | axis / divider / arrow suddenly bends to a label after `enhance --attach` | pre-2.1 attach snapped free lines to label boxes → update the toolkit; free lines without arrowheads are no longer attached |
 | page wider than planned after `fit-page` | content beyond x = canvas − margin (value text right of a bar, a wide equation) → shrink bar scale or move the text inside |
 | one formula raw in the preview, others fine | spaces/escaping (fixed in 2.1) or a MathJax-only macro → check in draw.io once, then move on |

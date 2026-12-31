@@ -442,11 +442,12 @@ def picto_flow(d, x0, x1, y, steps, r=28, hue="primary", highlight=None, numbere
     return ids
 
 
-def isotype(d, x, y, name, k, n, *, cols=10, size=26, gap=6, on="secondary", off="neutral"):
-    """'k of n' as pictograms (an isotype chart): the first k in colour, the rest pale. Returns its height."""
+def isotype(d, x, y, name, k, n, *, cols=10, size=26, gap=6, on="secondary", off="neutral", solid=False):
+    """'k of n' as pictograms (an isotype chart): the first k in colour, the rest pale. solid: filled shapes. Returns its height."""
     for i in range(n):
         cx, cy = x + (i % cols) * (size + gap) + size / 2, y + (i // cols) * (size + gap) + size / 2
-        d.pictogram(name, cx, cy, size, color=on if i < k else off, opacity=None if i < k else 45)
+        d.pictogram(name, cx, cy, size, color=on if i < k else off, opacity=None if i < k else 45,
+                    fill=(on if i < k else off) if solid else "none")
     return -(-n // cols) * (size + gap) - gap
 
 

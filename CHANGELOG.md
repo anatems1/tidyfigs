@@ -6,7 +6,12 @@
   stencils. `T pictograms` lists, searches and shows them. The previewer and the linter understand stencils.
 - **Components:** `picto_flow`, `picto_tile`, `isotype`, `token_row`; `icon()` accepts every pictogram name.
 - **Theme `tidytools`** and `tools/brand.py`: one look and one set of logos for tidyfigs, tidyclips, tidyalgos, tidydrafts.
-- **Example** `H_pictogram_explainer.py`.
+- **`Diagram.freeform`:** any outline, straight or smooth, as one native shape with gradient and opacity.
+- **`enhance --flowchart`:** attaches loose arrows at both ends, makes near-equal boxes equal, lines up rows, evens gaps,
+  one line width and arrow head, labels next to their arrows.
+- **Examples** for a broad audience: H pictogram explainer, I flatten the curve, J water cycle, K attention, L screening
+  (three prototypes), M messy flow chart, 05 blurry JPEG.
+- **README** rewritten; its pictures are built from the examples by `tools/make_docs_images.py`.
 
 ## 0.0.2 (toolkit 2.1), 2026-10-25
 

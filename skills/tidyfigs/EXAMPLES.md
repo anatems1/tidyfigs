@@ -11,6 +11,7 @@ Companion to SKILL.md / REFERENCE.md. The complete, runnable set ships inside `d
 | `02_tile_dashboard.py` | A, tier 2 (1024×559 NLP/NLU/NLG infographic; 0.87) | per-panel tint roles, tiles as groups, `fit_row` with identical margins/gaps, emoji icons, branching NLI connectors, fan-in with waypoints, bullets, footer rule |
 | `03_vector_space_plot.py` | A, tier 3 (616×295; 0.98) | wavy `flex_arrow`, axes, rotated label, invisible anchor for attached vectors, dashed cluster circle, attached pointers |
 | `04_complex_manifold.py` | A, tier 4 (1408×768; 0.80) | `surface_mesh`, wireframe z-order, `scatter_in_polygon`/`scatter_along`, `image_crop`, translucent beams, stars, callouts, small-caps title, serif caption |
+| `05_blurry_jpeg.py` | A, tier 1 (400×190 JPEG; 0.98) | attached orthogonal connectors with fixed exits/entries, source and rebuild side by side |
 | `A_methods_pipeline/` | B, process + feedback | swimlane pipeline · layered architecture · numbered cycle |
 | `B_conceptual_framework/` | B, causal framework | causal columns · stepped funnel · concept map |
 | `C_comparison/` | B, trade-offs | rating matrix · method cards · positioning chart (5 INFERRED items) |
@@ -19,6 +20,11 @@ Companion to SKILL.md / REFERENCE.md. The complete, runnable set ships inside `d
 | `F_metric_manifold_geometry/` | B, metrics & manifolds | metric geometry clusters · divisive & density clustering · manifold projection (own theme.yaml) |
 | `G_infographic_pipeline.py` | C redesign, `print_780` theme | text-card pipeline → illustrated source tiles, icon circles on a track, database stack; every icon from primitives |
 | `H_pictogram_explainer.py` | B, `tidytools` theme | `picto_flow` with one highlighted step, `token_row` with marked words, pictograms that show the load path, counts and cosine computed in the script |
+| `I_flatten_the_curve.py` | B, `tidytools` theme | small multiples from one computed model: leaf-balanced trees, filled curves with peaks, `isotype(..., solid=True)`, one-line message |
+| `J_water_cycle.py` | illustration | `freeform` for hills, water, clouds and river (gradients, opacity), numbered callouts, pictograms as scenery |
+| `K_attention.py` | B, computation | arcs with width = weight, heat map, LaTeX equation, icon trio; all weights computed |
+| `L_screening/` | B, numbers in a passage | flow with exclusions · proportional funnel · one dot per record |
+| `M_messy_flowchart.py` | C, `enhance --flowchart` | a messy chart as input, the full `--map`; before and after in the README |
 
 Run: `python examples/01_two_panel_simple.py [--image SRC] [--out OUT.drawio] [--theme T] [--scale S]`
 (without `--image`, photo crops become labeled placeholders) · `T prototype examples/A_methods_pipeline`.

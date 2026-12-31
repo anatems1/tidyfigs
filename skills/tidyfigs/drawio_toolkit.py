@@ -2244,6 +2244,32 @@ class Diagram:
               "image": f"data:image/svg+xml,{b64}"}  # NOTE: no ';base64' — draw.io style syntax
         return self._add_vertex(id or "svg", x0, y0, W, H, "", st)
 
+    def freeform(self, pts, *, smooth=False, closed=True, fill="neutral", stroke="none", sw="normal", id=None, **kw):
+        """Any outline as ONE NATIVE draw.io shape: click it in draw.io and change fill, line, gradient, opacity, size.
+        pts: [(x, y), ...] on the page; a list of such lists makes one shape of several outlines. smooth: a curve through the points.
+        closed=False: a line (no fill). kw: gradient, gradient_dir, fill_opacity, stroke_opacity, opacity, dashed, dash, shadow.
+        For charts (areas, curves), landscapes, organic shapes. For hundreds of small marks in one object use svg_layer()."""
+        import pictograms
+        lines = pts if isinstance(pts[0][0], (tuple, list)) else [pts]
+        def bez(p):                            # Catmull-Rom through the points, as cubic Beziers
+            n = len(p); out = []
+            at = (lambda i: p[i % n]) if closed else (lambda i: p[max(0, min(n - 1, i))])
+            for i in range(n if closed else n - 1):
+                a, b, c, e = at(i - 1), at(i), at(i + 1), at(i + 2)
+                out.append(((b[0] + (c[0] - a[0]) / 6, b[1] + (c[1] - a[1]) / 6), (c[0] - (e[0] - b[0]) / 6, c[1] - (e[1] - b[1]) / 6), c))
+            return out
+        segs = [(p[0], bez(p) if smooth and len(p) > 2 else [(q,) for q in p[1:]]) for p in lines]
+        allp = [q for p0, ss in segs for q in [p0, *(q for s in ss for q in s)]]
+        x0, y0 = min(q[0] for q in allp), min(q[1] for q in allp)
+        w, h = max(1, max(q[0] for q in allp) - x0), max(1, max(q[1] for q in allp) - y0)
+        f = lambda q: f"{q[0] - x0:.2f} {q[1] - y0:.2f}"  # noqa: E731
+        d = [f"M{f(p0)}" + "".join(("C" if len(s) == 3 else "L") + " ".join(map(f, s)) for s in ss) + ("Z" if closed else "") for p0, ss in segs]
+        dashed, dash = kw.pop("dashed", False), kw.pop("dash", None)
+        st = self._shape_style(fill if closed else "none", stroke, sw, False, dashed or bool(dash), dash, **kw)
+        st.update(html="1")
+        st.pop("rounded", None)
+        return self._add_vertex(id or "freeform", x0, y0, w, h, "shape=" + pictograms.stencil("freeform", d, round(w, 2), round(h, 2)), st)
+
     def polygon(self, pts, *, fill="neutral", stroke="none", fill_opacity=None, stroke_opacity=None,
                 sw="normal", smooth=False, closed=True, dash=None, id=None):
         return self.svg_layer([dict(pts=pts, fill=fill, stroke=stroke, fill_opacity=fill_opacity,
@@ -2585,6 +2611,9 @@ Passes (each logs what it changed to stdout and, with --log, appends to a CHANGE
   --strokes       snap stroke widths to theme stroke roles; unify arrow-head sizes (--head 6)
   --align         snap near-miss alignments (<= --tol px, default 3) among comparable shapes
   --attach        attach free edge ends lying within --attach-tol px (default 8) of a shape border
+  --flowchart     only for box-and-arrow charts, not part of --all: attaches both ends of every arrow at the middle of
+                  a side, makes near-equal boxes equal, lines up rows, evens gaps, one line width and arrow head, and
+                  puts each label next to its arrow. Replaces --align and --attach
   --fit-page M    move content to (M, M) and set the page to content + 2M
   --math          turn the diagram math flag on if any label is $$LaTeX$$
 Default output: "<stem>#ENHANCED.drawio" next to the input (suffix configurable with --suffix).
@@ -2881,6 +2910,100 @@ def pass_attach(doc, log, tol=8.0):
     log(f"attach: {n} free edge ends attached to the shape they touch")
 
 
+def pass_flowchart(doc, theme, log, tol=9.0, attach_tol=16.0):
+    """For box-and-arrow charts only (never for plots): every arrow is attached at both ends in the middle of a side, boxes of similar size
+    become equal, rows and columns line up with equal gaps, one line width, one arrow head, labels stand next to their arrow."""
+    strokes, sizes, colors = theme.get("strokes") or {}, theme.get("sizes") or {}, theme.get("colors") or {}
+    line = float(strokes.get("normal", 1.5))
+    boxes = [v for v in doc.vertices() if not v.is_text and not v.is_image and v.plain.strip() and v.abs_geo() and v.abs_geo()[2] >= 14]
+    med = lambda s: sorted(s)[len(s) // 2]  # noqa: E731
+    mid = lambda v: (lambda g: (g[0] + g[2] / 2, g[1] + g[3] / 2))(v.abs_geo())  # noqa: E731
+    # 1. arrows: which box, and which of its sides, did each end mean?
+    links = []
+    for e in doc.edges():
+        if e.get("shape") == "flexArrow" or (e.get("endArrow") == "none" and e.get("startArrow", "none") == "none"):
+            continue
+        ends = []
+        for side, ptag in (("source", "sourcePoint"), ("target", "targetPoint")):
+            v = next((b for b in boxes if b.id == e.el.get(side)), None)
+            p = next((p for p in e.geo_el.findall("mxPoint") if p.get("as") == ptag), None) if e.geo_el is not None else None
+            fx = None
+            if v is None and p is not None:
+                x, y = float(p.get("x", 0)), float(p.get("y", 0))
+                def dist(b):
+                    g = b.abs_geo(); return math.hypot(max(g[0] - x, 0, x - g[0] - g[2]), max(g[1] - y, 0, y - g[1] - g[3]))
+                v = min(boxes, key=dist, default=None)
+                if v is not None and dist(v) > attach_tol:
+                    v = None
+                if v is not None:
+                    g = v.abs_geo()
+                    fx = min(((0, .5), (1, .5), (.5, 0), (.5, 1)), key=lambda f: math.hypot(g[0] + f[0] * g[2] - x, g[1] + f[1] * g[3] - y))
+            ends.append((v, fx, p))
+        if ends[0][0] is None or ends[1][0] is None or ends[0][0] is ends[1][0]:
+            continue
+        links.append([e, *ends])
+    # 2. boxes: near-equal ones become equal, then rows, equal gaps, columns
+    plain = [b for b in boxes if not any(t in b.tokens or b.get("shape") == t for t in ("rhombus", "ellipse", "triangle"))]
+    same = 0
+    if len(plain) > 2:
+        W, H = med([b.abs_geo()[2] for b in plain]), med([b.abs_geo()[3] for b in plain])
+        for b in plain:
+            g = b.abs_geo()
+            if abs(g[2] / W - 1) <= .25 and abs(g[3] / H - 1) <= .25:
+                b.set_abs_geo(x=g[0] + (g[2] - W) / 2, y=g[1] + (g[3] - H) / 2, w=W, h=H); same += 1
+    from drawio_kit import measure_line
+    for b in boxes:                                                                  # a diamond holds text only in its middle half
+        if b not in plain and "rhombus" in (*b.tokens, b.get("shape")):
+            g, px = b.abs_geo(), float(sizes.get("body", b.get("fontSize", 12)))
+            need = 1.6 * max(measure_line([dict(text=t, bold=False, italic=False)], "Helvetica", px) for t in b.plain.split("\n"))
+            if g[2] < need: b.set_abs_geo(x=g[0] - (need - g[2]) / 2, w=need)
+    row = {}
+    for b in sorted(boxes, key=lambda b: mid(b)[1]):
+        k = next((k for k in row if abs(k - mid(b)[1]) <= 2 * tol), None)
+        row.setdefault(mid(b)[1] if k is None else k, []).append(b)
+    for bs in row.values():
+        y = med([mid(b)[1] for b in bs]); bs.sort(key=lambda b: mid(b)[0])
+        for b in bs: b.set_abs_geo(y=y - b.abs_geo()[3] / 2)
+        gaps = [q.abs_geo()[0] - p.abs_geo()[0] - p.abs_geo()[2] for p, q in zip(bs, bs[1:])]
+        if len(gaps) > 1 and min(gaps) > 0 and max(gaps) <= 1.8 * min(gaps):       # meant to be equal
+            x = bs[0].abs_geo()[0]
+            for b in bs: b.set_abs_geo(x=x); x += b.abs_geo()[2] + sum(gaps) / len(gaps)
+    for _, (a, _, _), (b, _, _) in links:                                             # a box straight above or below its partner
+        d = mid(a)[0] - mid(b)[0]
+        if 0 < abs(d) <= 5 * tol and abs(mid(a)[1] - mid(b)[1]) > b.abs_geo()[3]:
+            b.set_abs_geo(x=b.abs_geo()[0] + d)
+    # 3. one look
+    corner = sum(b.get("rounded") == "1" for b in plain) * 2 >= len(plain)
+    for b in boxes:
+        b.set_style(strokeWidth=line, fontSize=sizes.get("body", b.get("fontSize")))
+        if b in plain:
+            b.set_style(rounded=1, absoluteArcSize=1, arcSize=16) if corner else b.set_style(rounded=0)
+    ink = colors.get("text", "#000000")
+    labels = [t for t in doc.vertices() if t.is_text]
+    for e, (a, fa, pa), (b, fb, pb) in links:
+        for side, v, f, p, n in (("source", a, fa, pa, "exit"), ("target", b, fb, pb, "entry")):
+            if f is None: continue
+            e.el.set(side, v.id); e.geo_el.remove(p)
+            e.set_style(**{n + "X": f[0], n + "Y": f[1], n + "Dx": 0, n + "Dy": 0})
+        way = e.geo_el.find("Array")
+        if way is not None and fa and fb and len(way) == 1:                          # one bend: draw.io finds it from the two sides
+            e.geo_el.remove(way)
+        e.set_style(edgeStyle="orthogonalEdgeStyle", rounded=1, strokeWidth=line, endArrow="block", endFill=1, endSize=6)
+        c = e.get("strokeColor", "#000000")
+        if not is_hex(c) or math.hypot(*to_lab(hex2rgb(c))[1:]) < 25: e.set_style(strokeColor=ink)      # grey or black; coloured arrows mean something
+        if fa is None or fb is None: continue
+        A, B = a.abs_geo(), b.abs_geo()
+        p, q = (A[0] + fa[0] * A[2], A[1] + fa[1] * A[3]), (B[0] + fb[0] * B[2], B[1] + fb[1] * B[3])
+        mx, my = (p[0] + q[0]) / 2, (p[1] + q[1]) / 2
+        near = [t for t in labels if math.hypot(mid(t)[0] - mx, mid(t)[1] - my) < 60 and (abs(p[0] - q[0]) < 1 or abs(p[1] - q[1]) < 1)]
+        if near:
+            t = min(near, key=lambda t: math.hypot(mid(t)[0] - mx, mid(t)[1] - my)); g = t.abs_geo(); labels.remove(t)
+            if abs(p[1] - q[1]) < 1: t.set_abs_geo(x=mx - g[2] / 2, y=my - g[3] - 2).set_style(align="center")
+            else: t.set_abs_geo(x=mx + 8, y=my - g[3] / 2 - 2).set_style(align="left", spacingLeft=0)
+            t.set_style(fontSize=sizes.get("small", t.get("fontSize")), fontColor=ink)
+    log(f"flowchart: {len(links)} arrows attached at both ends, {same} boxes made equal, {len(row)} rows lined up, one line width and arrow head")
+
+
 def pass_fit(doc, log, margin=16.0):
     x, y, w, h = doc.content_bbox()
     dx, dy = margin - x, margin - y
@@ -2911,8 +3034,9 @@ def run(src, out=None, theme=None, brief=None, **opts):
     if opts.get("sizes"): pass_sizes(doc, th, br, log, opts.get("to_theme", False),
                                      theme_path=theme if isinstance(theme, str) and opts.get("update_theme") else None)
     if opts.get("strokes"): pass_strokes(doc, th, log, opts.get("head"))
-    if opts.get("attach"): pass_attach(doc, log, opts.get("attach_tol", 8.0))
-    if opts.get("align"): pass_align(doc, log, opts.get("tol", 3.0))
+    if opts.get("attach") and not opts.get("flowchart"): pass_attach(doc, log, opts.get("attach_tol", 8.0))
+    if opts.get("align") and not opts.get("flowchart"): pass_align(doc, log, opts.get("tol", 3.0))
+    if opts.get("flowchart"): pass_flowchart(doc, th, log, max(9.0, opts.get("tol", 9.0)), max(16.0, opts.get("attach_tol", 16.0)))
     if opts.get("fit_page") is not None: pass_fit(doc, log, opts["fit_page"])
     if opts.get("math"): pass_math(doc, log)
     out = out or enhanced_path(src, opts.get("suffix", "#ENHANCED"))
@@ -2927,6 +3051,7 @@ def main():
     ap.add_argument("--suffix", default="#ENHANCED")
     for f in ("colors", "fonts", "sizes", "strokes", "align", "attach", "math", "all"):
         ap.add_argument("--" + f, action="store_true")
+    ap.add_argument("--flowchart", action="store_true", help="box-and-arrow charts: attach, equalise, line up, one arrow style (not part of --all)")
     ap.add_argument("--fit-page", type=float, default=None)
     ap.add_argument("--to-theme", action="store_true", help="with --sizes: snap size levels to theme roles")
     ap.add_argument("--update-theme", action="store_true", help="with --sizes: write raised sizes back into the theme")
@@ -2941,7 +3066,7 @@ def main():
     forced = dict(m.split("=", 1) for m in a.map)
     print("enhance passes:")
     out, lines = run(a.drawio, a.out, a.theme, a.brief, colors=a.colors, fonts=a.fonts, sizes=a.sizes, strokes=a.strokes,
-                     align=a.align, attach=a.attach, math=a.math, fit_page=a.fit_page, max_de=a.max_de, map=forced,
+                     align=a.align, attach=a.attach, flowchart=a.flowchart, math=a.math, fit_page=a.fit_page, max_de=a.max_de, map=forced,
                      family=a.family, head=a.head, to_theme=a.to_theme, update_theme=a.update_theme, add_roles=a.add_roles, tol=a.tol, attach_tol=a.attach_tol, suffix=a.suffix)
     if a.log:
         with open(a.log, "a", encoding="utf-8") as fh:
@@ -3487,11 +3612,12 @@ def picto_flow(d, x0, x1, y, steps, r=28, hue="primary", highlight=None, numbere
     return ids
 
 
-def isotype(d, x, y, name, k, n, *, cols=10, size=26, gap=6, on="secondary", off="neutral"):
-    """'k of n' as pictograms (an isotype chart): the first k in colour, the rest pale. Returns its height."""
+def isotype(d, x, y, name, k, n, *, cols=10, size=26, gap=6, on="secondary", off="neutral", solid=False):
+    """'k of n' as pictograms (an isotype chart): the first k in colour, the rest pale. solid: filled shapes. Returns its height."""
     for i in range(n):
         cx, cy = x + (i % cols) * (size + gap) + size / 2, y + (i // cols) * (size + gap) + size / 2
-        d.pictogram(name, cx, cy, size, color=on if i < k else off, opacity=None if i < k else 45)
+        d.pictogram(name, cx, cy, size, color=on if i < k else off, opacity=None if i < k else 45,
+                    fill=(on if i < k else off) if solid else "none")
     return -(-n // cols) * (size + gap) - gap
 
 
@@ -4953,18 +5079,18 @@ def svg(name, size=24, color="currentColor", width=2, fill="none"):
             f'stroke="{color}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round">{svg_paths(name)}</svg>')
 
 
-def stencil(name):
-    """draw.io style value 'stencil(...)' - a native vector shape."""
+def stencil(name, paths=None, w=24, h=24):
+    """draw.io style value 'stencil(...)' - a native vector shape. paths: your own SVG paths on a w x h grid (then name is only a label)."""
     out = []
-    for d in get(name)["d"]:
+    for d in paths or get(name)["d"]:
         out.append("<path>")
         for s in segments(d):
             v = [f"{a:.2f}" for a in s[1:]]
             out.append({"M": '<move x="{0}" y="{1}"/>', "L": '<line x="{0}" y="{1}"/>', "Z": "<close/>",
                         "C": '<curve x1="{0}" y1="{1}" x2="{2}" y2="{3}" x3="{4}" y3="{5}"/>'}[s[0]].format(*v))
         out.append("</path><fillstroke/>")
-    xml = ('<shape name="%s" w="24" h="24" aspect="fixed" strokewidth="inherit"><foreground><linejoin join="round"/>'
-           '<linecap cap="round"/>%s</foreground></shape>' % (name, "".join(out)))
+    xml = ('<shape name="%s" w="%g" h="%g" aspect="%s" strokewidth="inherit"><foreground><linejoin join="round"/>'
+           '<linecap cap="round"/>%s</foreground></shape>' % (name, w, h, "variable" if paths else "fixed", "".join(out)))
     z = zlib.compressobj(9, zlib.DEFLATED, -15)
     raw = z.compress(urllib.parse.quote(xml, safe="~()*!.'").encode()) + z.flush()
     return "stencil(" + base64.b64encode(raw).decode() + ")"
@@ -7964,6 +8090,84 @@ if __name__ == "__main__":
 '''
 
 # ================================================================================================
+FILES['examples/05_blurry_jpeg.py'] = r'''#!/usr/bin/env python3
+"""
+From a blurry JPEG to an editable figure: a small flow chart about brewing coffee.
+
+make_source() draws the picture with Pillow only (nothing of this toolkit), shrinks it and saves it as a poor JPEG, like a screenshot from an
+old slide. layout() is the rebuild as native shapes with attached arrows. Both use the same positions, so this shows what image mode delivers and
+how compare.py scores it (0.98 here); it is not a test of how well an agent reads a picture.
+
+    python 05_blurry_jpeg.py --make-source coffee.jpg
+    python 05_blurry_jpeg.py --out coffee.drawio
+"""
+import sys
+from _common import run
+
+W, H = 800, 380
+INK, CREAM, BROWN, SAND, GREEN = "#3b2a20", "#fffaf3", "#8a5a36", "#f1dfc8", "#3f7d5a"
+
+
+def make_source(path):
+    from PIL import Image, ImageDraw, ImageFont
+    k = 3
+    im = Image.new("RGB", (W * k, H * k), CREAM); q = ImageDraw.Draw(im)
+    def font(size, bold=False):
+        for f in (("arialbd.ttf", "LiberationSans-Bold.ttf", "DejaVuSans-Bold.ttf") if bold else ("arial.ttf", "LiberationSans-Regular.ttf", "DejaVuSans.ttf")):
+            try: return ImageFont.truetype(f, size * k)
+            except OSError: pass
+        return ImageFont.load_default()
+    s = lambda *v: [a * k for a in v]
+    def words(x, y, t, size=17, bold=False, fill=INK): q.multiline_text(s(x, y), t, fill, font(size, bold), anchor="mm", align="center", spacing=4 * k)
+    def box(x, y, w, h, t, fill, color): q.rounded_rectangle(s(x, y, x + w, y + h), 12 * k, fill, BROWN, 2 * k); words(x + w / 2, y + h / 2, t, 18, True, color)
+    def arrow(*p):
+        q.line([a * k for xy in p for a in xy], INK, 3 * k, joint="curve"); (x0, y0), (x, y) = p[-2:]
+        dx, dy = (x > x0) - (x < x0), (y > y0) - (y < y0)
+        q.polygon(s(x, y, x - 11 * dx + 6 * dy, y - 11 * dy + 6 * dx, x - 11 * dx - 6 * dy, y - 11 * dy - 6 * dx), INK)
+    words(W / 2, 30, "How to find your perfect cup", 24, True)
+    box(40, 160, 130, 60, "Grind", BROWN, CREAM); box(230, 160, 130, 60, "Brew", BROWN, CREAM); box(630, 160, 130, 60, "Enjoy!", GREEN, CREAM)
+    box(415, 64, 140, 50, "Grind coarser", SAND, INK); box(415, 266, 140, 50, "Grind finer", SAND, INK)
+    q.polygon(s(485, 134, 560, 190, 485, 246, 410, 190), SAND, BROWN); q.line(s(485, 134, 560, 190, 485, 246, 410, 190, 485, 134), BROWN, 2 * k); words(485, 190, "Taste", 18, True)
+    arrow((170, 190), (228, 190)); arrow((360, 190), (408, 190)); arrow((560, 190), (628, 190)); arrow((485, 134), (485, 116)); arrow((485, 246), (485, 264))
+    arrow((415, 89), (105, 89), (105, 158)); arrow((415, 291), (105, 291), (105, 222))
+    words(594, 174, "good", 15); words(512, 124, "bitter", 15); words(509, 256, "sour", 15)
+    words(W / 2, 352, "Change one thing at a time: only the grind.", 16)
+    im.resize((W // 2, H // 2), Image.BILINEAR).save(path, quality=16)
+
+
+THEME = {"colors": {"primary": BROWN, "secondary": GREEN, "neutral": SAND, "text": INK, "background": CREAM},
+         "sizes": {"title": 24, "body": 18, "label": 16, "caption": 15}, "strokes": {"normal": 2, "thick": 3}, "shape": {"corner_radius": 12, "shadow": False}}
+
+SOFT = None       # opacity of the pale fill; other themes have a darker neutral (tools/make_docs_images.py)
+
+
+def layout(d):
+    d.background = "background"
+    d.text("**How to find your perfect cup**", 400, 30, size="title")
+    strong = dict(fill="primary", stroke="primary", color="background", rounded=True)
+    soft = dict(fill="neutral", fill_opacity=SOFT, stroke="primary", rounded=True)
+    d.rect(40, 160, 130, 60, "**Grind**", id="grind", **strong)
+    d.rect(230, 160, 130, 60, "**Brew**", id="brew", **strong)
+    d.shape("rhombus", 410, 134, 150, 112, "**Taste**", fill="neutral", fill_opacity=SOFT, stroke="primary", id="taste")
+    d.rect(630, 160, 130, 60, "**Enjoy!**", id="enjoy", **{**strong, "fill": "secondary"})
+    d.rect(415, 64, 140, 50, "**Grind coarser**", id="coarser", **soft)
+    d.rect(415, 266, 140, 50, "**Grind finer**", id="finer", **soft)
+    right, left, top, foot = (1, .5), (0, .5), (.5, 0), (.5, 1)
+    for a, b, out, into in (("grind", "brew", right, left), ("brew", "taste", right, left), ("taste", "enjoy", right, left), ("taste", "coarser", top, foot),
+                            ("taste", "finer", foot, top), ("coarser", "grind", left, top), ("finer", "grind", left, foot)):
+        d.edge([], src=a, tgt=b, exit=out, entry=into, sw="thick", route="orthogonal")
+    for t, x, y in (("good", 594, 174), ("bitter", 512, 124), ("sour", 509, 256)): d.text(t, x, y, size="caption")
+    d.text("Change one thing at a time: only the grind.", 400, 352, size="label")
+
+
+if __name__ == "__main__":
+    if "--make-source" in sys.argv:
+        make_source(sys.argv[sys.argv.index("--make-source") + 1])
+    else:
+        run(layout, (W, H), THEME, "05_blurry_jpeg")
+'''
+
+# ================================================================================================
 FILES['examples/G_infographic_pipeline.py'] = r'''"""Infographic redesign of a text-card pipeline figure (mode C, "redesign" fidelity).
 
 Before: 5 boxes of bullet text (parser names, file names, code names). After: illustrated source
@@ -8126,6 +8330,272 @@ d.rect(20, 392, 740, 60, fill="amber", fill_opacity="tint", stroke="none", round
 d.pictogram("equal", 56, 422, 30, color="primary")
 d.text(f"**Same counts, opposite load path.** Cosine similarity {cos:.2f}: order is lost.", 88, 422, anchor="w", size="body")
 d.save(A.out)
+'''
+
+# ================================================================================================
+FILES['examples/I_flatten_the_curve.py'] = r'''"""Graphical abstract for anyone: why slowing an epidemic matters. Everything that looks like data is computed here.
+
+Shows a computed tree of dots, areas and curves as native shapes (d.freeform), an isotype chart, and one takeaway line.
+The model is the textbook SIR model with a mean infectious time of 7 days; R0 and the capacity line are assumptions, not data on a real disease.
+
+    python I_flatten_the_curve.py [--out flatten_the_curve.drawio] [--theme FILE]
+"""
+import argparse, math, os, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+from drawio_kit import Diagram
+from figlib import *
+ap = argparse.ArgumentParser(); ap.add_argument("--out", default="flatten_the_curve.drawio")
+ap.add_argument("--theme", default=os.path.join(HERE, "..", "assets", "themes", "tidytools.yaml")); A = ap.parse_args()
+
+FAST, SLOW, WEEK, CAPACITY = 2.6, 1.5, 7.0, 0.10                       # R0 without and with precautions; days infectious; beds
+
+
+def sir(r0, days=200, dt=0.1, i0=0.001):
+    """Share infected on each day, and the share that ever gets infected."""
+    s, i, out = 1 - i0, i0, [i0]
+    for n in range(1, int(days / dt) + 1):
+        new, rec = r0 / WEEK * s * i * dt, i / WEEK * dt
+        s, i = s - new, i + new - rec
+        if n % round(1 / dt) == 0: out.append(i)
+    return out, 1 - s
+
+
+(fast, all_fast), (slow, all_slow) = sir(FAST), sir(SLOW)
+HOT, COOL = "clips", "figs"
+d = Diagram(780, 460, theme=A.theme)
+
+# ---- one case, four rounds later: rings of dots, every dot joined to the one that infected it
+def tree(cx, cy, r0, hue, step=23):
+    rings = [round(r0 ** k) for k in range(5)]
+    parent = [[j * rings[k - 1] // n for j in range(n)] for k, n in enumerate(rings) if k]        # who infected whom
+    ang = [[2 * math.pi * (j + .5) / rings[-1] - math.pi / 2 for j in range(rings[-1])]]             # outer ring: evenly around
+    for k in range(3, -1, -1):                                                                     # inner rings: amid their children
+        kids = [[a for a, p in zip(ang[0], parent[k]) if p == j] for j in range(rings[k])]
+        ang.insert(0, [sum(c) / len(c) for c in kids])
+    P = [[(cx + step * k * math.cos(a), cy + step * k * math.sin(a)) for a in ring] for k, ring in enumerate(ang)]
+    for k in range(1, 5):
+        for p, j in zip(P[k], parent[k - 1]): d.line([P[k - 1][j], p], color=hue, sw="thin", opacity="strong")
+    for ring in P[1:]:
+        for x, y in ring: d.dot(x, y, 4.6, fill=hue)
+    d.circle(cx, cy, 9, fill="primary", stroke="none")
+    return rings[-1]
+
+
+for y, r0, hue, name in ((104, FAST, HOT, "no precautions"), (324, SLOW, COOL, "with precautions")):
+    n = tree(120, y, r0, hue)
+    d.text(f"**{name}**", 226, y - 34, anchor="w", size="label", color=hue)
+    d.text(f"{r0} each", 226, y - 12, anchor="w", size="small", color="neutral")
+    d.text(f"**{n}**", 226, y + 18, anchor="w", size="kpi", color=hue)
+    d.text("new cases in\nthe 4th round", 226, y + 52, anchor="w", size="small", color="neutral")
+
+# ---- the two epidemics
+X0, X1, Y0, Y1, TOP = 366, 752, 262, 40, 0.27
+X = lambda t: X0 + (X1 - X0) * t / 200
+Y = lambda v: Y0 - (Y0 - Y1) * v / TOP
+for run, hue in ((fast, HOT), (slow, COOL)):
+    pts = [(X(t), Y(run[t])) for t in range(0, 201, 2)]
+    d.freeform([(X0, Y0), *pts, (X1, Y0)], fill=hue, fill_opacity="tint", id="area")
+    d.freeform(pts, smooth=True, closed=False, stroke=hue, sw="heavy", id="curve")
+d.line([(X0, Y(CAPACITY)), (X1, Y(CAPACITY))], color="primary", sw="normal", dashed=True)
+d.text("**what clinics can handle**", X1, Y(CAPACITY) - 11, anchor="e", size="small")
+d.pictogram("hospital", X1 - 14, Y(CAPACITY) - 38, 28, color="primary")
+d.line([(X0, Y0), (X1, Y0)], color="primary")
+for t in (0, 50, 100, 150, 200): d.text(str(t), X(t), Y0 + 12, size="small", color="neutral")
+d.text("days", X(174), Y0 + 12, size="small", color="neutral")
+d.text("infected at the same time", X0, 20, anchor="w", size="small", color="neutral")
+for run, hue, dx, dy in ((fast, HOT, 14, 4), (slow, COOL, 30, -16)):
+    t = max(range(201), key=run.__getitem__)
+    d.dot(X(t), Y(run[t]), 5, fill="background", stroke=hue, sw="thick")
+    d.text(f"**{run[t]:.0%}**", X(t) + dx, Y(run[t]) + dy, anchor="w", size="heading", color=hue)
+
+# ---- of 50 people
+for x, share, hue in ((366, all_fast, HOT), (576, all_slow, COOL)):
+    k = round(50 * share)
+    isotype(d, x, 300, "user", k, 50, cols=10, size=14, gap=3.6, on=hue, solid=True)
+    d.text(f"**{k} of 50** ever infected", x, 402, anchor="w", size="small", color=hue)
+
+d.text("**Slower is smaller:** the same illness, but the clinics keep up.", 28, 440, anchor="w", size="body")
+d.save(A.out)
+'''
+
+# ================================================================================================
+FILES['examples/J_water_cycle.py'] = r'''"""A landscape instead of boxes: the water cycle, for a classroom wall or a textbook page.
+
+Shows native free-form shapes with gradients (hills, sea, ground water), pictograms, curved arrows, numbered labels.
+Every hill and cloud is one draw.io shape: click it and change its colour.
+
+    python J_water_cycle.py [--out water_cycle.drawio]
+"""
+import argparse, math, os, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+from drawio_kit import Diagram, Theme
+from figlib import *
+ap = argparse.ArgumentParser(); ap.add_argument("--out", default="water_cycle.drawio"); A = ap.parse_args()
+LAND = dict(sky="#dcebfb", haze="#fbf6ea", sea="#4b8fe0", deep="#1d4f9e", leaf="#5fb296", meadow="#8ccab3", fir="#1e6d58", sand="#d9c3a0", soil="#b89c74",
+            rock="#a9b7cc", mist="#c9d3e2", rain="#c3cedd", edge="#9db0c9")                 # the colours of this picture, as roles
+d = Diagram(780, 440, theme=Theme.load(os.path.join(HERE, "..", "assets", "themes", "tidytools.yaml"), overrides=dict(colors=LAND, sizes=dict(tiny=11))))
+
+d.rect(0, 0, 780, 440, fill="sky", gradient="haze", stroke="none", id="sky")
+d.circle(96, 74, 30, fill="amber", stroke="none", id="sun")
+for i in range(12):
+    a = math.pi * i / 6
+    d.line([(96 + 38 * math.cos(a), 74 + 38 * math.sin(a)), (96 + 50 * math.cos(a), 74 + 50 * math.sin(a))], color="amber", sw="heavy")
+
+# ---- land, from far to near
+d.freeform([(330, 330), (430, 200), (478, 240), (556, 112), (640, 226), (694, 190), (780, 262), (780, 330)], fill="rock", gradient="mist", id="mountains")
+d.freeform([(531, 152), (556, 112), (588, 155), (574, 150), (561, 163), (546, 148)], fill="background", id="snow")
+curve = lambda *q: [(x0 + (x1 - x0) * t / 6, y0 + (y1 - y0) * (1 - math.cos(math.pi * t / 6)) / 2) for (x0, y0), (x1, y1) in zip(q, q[1:]) for t in range(7)]  # noqa: E731
+d.freeform([(300, 360), *curve((300, 324), (480, 262), (620, 246), (780, 206)), (780, 360)], fill="leaf", gradient="meadow", id="hills")
+d.freeform([(270, 440), *curve((270, 344), (480, 336), (780, 312)), (780, 440)], fill="sand", gradient="soil", id="soil")
+d.freeform([*curve((270, 414), (520, 384), (780, 362)), *curve((780, 398), (520, 418), (270, 436))], fill="sea", fill_opacity=70, id="ground water")
+river = [(566, 250), (540, 264), (556, 276), (500, 290), (512, 303), (440, 315), (310, 330), (310, 342), (452, 326), (534, 310), (522, 294), (580, 280), (560, 266), (582, 249)]
+d.freeform(river, smooth=True, fill="sea", id="river")
+d.freeform([(0, 440), *[(x, 324 + 3 * math.sin(x / 13)) for x in range(0, 311, 10)], *curve((316, 330), (304, 380), (290, 440))], fill="sea", gradient="deep", id="sea")
+for x, y, s in ((66, 352, 1), (150, 374, 1.3), (232, 350, 1), (96, 408, 1.2), (212, 414, 1.1)):
+    d.freeform([(x + dx * s, y + 4 * s * math.sin(dx / 5)) for dx in range(0, 41, 4)], smooth=True, closed=False, stroke="background", stroke_opacity=60, id="wave")
+d.pictogram("ship", 176, 306, 38, color="primary", fill="background")
+for x, y, s in ((632, 230, 30), (662, 220, 38), (696, 214, 32), (730, 200, 42), (424, 266, 26)): d.pictogram("trees", x, y, s, color="fir", fill="meadow")
+d.pictogram("house", 384, 294, 26, color="primary", fill="background")
+
+
+def cloud(x, y, s, hue="background"):
+    """The outline around four circles that stand on one line."""
+    C = [(-34, 16), (-10, 27), (18, 21), (38, 13)]
+    top = lambda u: max((math.sqrt(max(0, r * r - (u - c) ** 2)) for c, r in C if abs(u - c) <= r), default=0)  # noqa: E731
+    d.freeform([(x - 50 * s, y + 14 * s), *[(x + u * s, y + (14 - top(u)) * s) for u in range(-49, 51, 3)], (x + 51 * s, y + 14 * s)], fill=hue, stroke="edge", id="cloud")
+
+
+cloud(262, 92, 1.0); cloud(330, 76, 1.35); cloud(628, 78, 1.7, "rain"); cloud(712, 64, 1.25, "mist")
+for i in range(11): d.line([(576 + 13 * i, 108 + 6 * (i % 2)), (569 + 13 * i, 130 + 6 * (i % 2))], color="sea", sw="thick")
+
+# ---- the way of the water
+for i, x in enumerate((60, 100, 140)):
+    d.freeform([(x + 6 * math.sin(t / 2), 296 - 12 * t) for t in range(0, 11)], smooth=True, closed=False, stroke="clips", sw="thick", id="vapour")
+    d.freeform([(x - 7, 180), (x - 1, 166), (x + 7, 178)], fill="clips", id="vapour tip")
+d.edge([(170, 150), (206, 112), (230, 96)], color="clips", sw="heavy", route="curved")
+d.edge([(410, 58), (470, 42), (532, 56)], color="primary", sw="heavy", route="curved")
+d.edge([(566, 334), (574, 350), (568, 384)], color="background", sw="heavy", route="curved")
+d.edge([(520, 402), (440, 410), (346, 418)], color="background", sw="heavy", route="curved")
+for n, name, sub, x, y in ((1, "Evaporation", "the sun lifts water", 158, 218), (2, "Condensation", "vapour turns into clouds", 250, 138), (3, "Precipitation", "rain and snow", 612, 164),
+                           (4, "Run-off", "rivers carry it back", 380, 222), (5, "Infiltration", "the rest sinks in", 590, 344)):
+    w = 152 if n != 2 else 172
+    d.rect(x, y - 19, w, 38, fill="background", fill_opacity=88, stroke="none", rounded=19)
+    badge(d, x + 19, y, n, r=13)
+    d.text(f"**{name}**", x + 38, y - 7, anchor="w", size="small"); d.text(sub, x + 38, y + 8, anchor="w", size="tiny", color="neutral")
+d.save(A.out)
+'''
+
+# ================================================================================================
+FILES['examples/K_attention.py'] = r'''"""How attention works, on one sentence: arcs, a heat map and an annotated equation from the same numbers.
+
+The vectors are small and made up (they are printed in the figure's script, not hidden); every weight is computed from them
+with softmax(Q K^T / sqrt(d)), and arcs, cells and the bold number all read that result.
+
+    python K_attention.py [--out attention.drawio]
+"""
+import argparse, math, os, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+from drawio_kit import Diagram, Theme
+from figlib import *
+ap = argparse.ArgumentParser(); ap.add_argument("--out", default="attention.drawio"); A = ap.parse_args()
+
+WORDS = "The cat sat down because it was tired".split()
+#        a thing, an animal, an action, a state           what the word offers (key) and what it looks for (query)
+K = [(0, 0, 0, .2), (2, 3, 0, 0), (0, 0, 3, 0), (0, 0, 1, .4), (0, 0, .4, .4), (1, .6, 0, 0), (0, 0, .8, .6), (0, .8, 0, 3)]
+Q = [(2, 1, 0, 0), (0, 1, 2, 1), (1, 2, .5, 0), (0, 0, 3, 0), (0, 0, 2, 2), (2, 2, 0, .4), (.6, .6, 0, 2), (1, 2, 0, .6)]
+D = 4
+def softmax(v):
+    e = [math.exp(x) for x in v]; return [x / sum(e) for x in e]
+W = [softmax([sum(a * b for a, b in zip(q, k)) / math.sqrt(D) for k in K]) for q in Q]
+IT = WORDS.index("it"); best = max(range(len(WORDS)), key=W[IT].__getitem__)
+
+d = Diagram(780, 486, theme=Theme.load(os.path.join(HERE, "..", "assets", "themes", "tidytools.yaml"), overrides=dict(sizes=dict(rule=27))))
+d.rect(0, 0, 780, 196, fill="paper", stroke="none")
+d.text("**What does “it” mean here?**", 24, 26, anchor="w", size="heading")
+# ---- the sentence, and arcs as thick as their weight
+w0 = [max(46, 11 * len(w) + 22) for w in WORDS]; gap = 14; x = (780 - sum(w0) - gap * (len(w0) - 1)) / 2; X = []
+for w in w0: X.append(x + w / 2); x += w + gap
+for j in sorted(range(len(WORDS)), key=lambda j: W[IT][j]):
+    if j == IT: continue
+    h = 22 + .22 * abs(X[IT] - X[j]); hot = j == best
+    d.freeform([(X[IT] + (X[j] - X[IT]) * t / 16, 148 - h * math.sin(math.pi * t / 16) ** .8) for t in range(17)], smooth=True, closed=False,
+               stroke="clips" if hot else "neutral", sw=1 + 11 * W[IT][j], stroke_opacity=None if hot else 45, id="arc")
+for j, (w, word) in enumerate(zip(w0, WORDS)):
+    hue = "figs" if j == IT else "clips" if j == best else None
+    d.rect(X[j] - w / 2, 148, w, 36, f"**{word}**" if hue else word, fill=hue or "background", color="background" if hue else "text", stroke=hue or "neutral", rounded=18, size="body")
+d.text(f"**{W[IT][best]:.0%}** of its attention\ngoes to “{WORDS[best]}”", 756, 40, anchor="e", size="body", color="clips")
+
+# ---- the same numbers for every word
+c, gx, gy = 24, 104, 232
+d.text("every row: where one word looks", gx - 80, gy - 16, anchor="w", size="small", color="neutral")
+for i, a in enumerate(WORDS):
+    d.text(f"**{a}**" if i == IT else a, gx - 8, gy + c * (i + .5), anchor="e", size="small", color="figs" if i == IT else "text")
+    for j in range(len(WORDS)):
+        d.rect(gx + c * j, gy + c * i, c - 2, c - 2, fill="figs", fill_opacity=round(4 + 96 * W[i][j]), stroke="none", rounded=3, id=f"w{i}{j}")
+for j, a in enumerate(WORDS):                                             # upright words under the columns
+    n = 8 * len(a) + 6
+    d.text(f"**{a}**" if j == best else a, gx + c * j + 11, gy + 8 * c + 4 + n / 2, w=n, h=16, align="right", size="small", color="clips" if j == best else "text", rotation=-90)
+d.rect(gx - 3, gy + c * IT - 3, 8 * c + 4, c + 4, fill="none", stroke="clips", sw="thick", rounded=5, id="row")
+
+# ---- the rule
+d.equation(r"\mathrm{softmax}\!\left(\frac{Q\,K^{\top}}{\sqrt{d}}\right) V", 556, 268, w=290, h=84, size="rule")
+for x, name, sub, hue, ic in ((392, "Query", "what am I\nlooking for?", "figs", "search"), (556, "Key", "what do I\noffer?", "clips", "key"), (720, "Value", "what do I\npass on?", "algos", "gift")):
+    d.circle(x, 356, 24, fill=hue, stroke="none"); d.pictogram(ic, x, 356, 27, color="background")
+    d.text(f"**{name}**", x, 394, size="body", color=hue); d.text(sub, x, 422, size="small", color="neutral")
+d.save(A.out)
+'''
+
+# ================================================================================================
+FILES['examples/M_messy_flowchart.py'] = r'''"""A flow chart as it looks after three people and two years: for trying mode C (enhance).
+
+Default draw.io colours in five variants, four fonts, seven text sizes, shapes that nearly line up, arrows that touch nothing.
+The first command writes it; the second runs only the automatic clean-up passes, no redesign:
+
+    python M_messy_flowchart.py --out peer_review.drawio
+    python ../scripts/enhance.py peer_review.drawio --theme ../assets/themes/tidytools.yaml --all --to-theme --flowchart \\
+           --map "#dae8fc=secondary@18" ... (all pairs are in MAP below)
+"""
+import argparse, html
+MAP = ["#dae8fc=secondary@18", "#d4e1f5=secondary@18", "#d5e8d4=algos@18", "#cdeb8b=algos@18", "#ffe6cc=amber@35", "#f8cecc=clips@18", "#ffcccc=clips@18",
+       "#6c8ebf=secondary", "#0000ff=secondary", "#82b366=algos", "#00cc00=algos", "#d79b00=amber", "#b85450=clips", "#ff0000=clips"]
+BOX = [  # id, x, y, w, h, text, fill, line, width, font, size, extra
+    ("a", 40, 128, 118, 58, "Submit paper", "#dae8fc", "#6c8ebf", 1, "Verdana", 12, ""),
+    ("b", 226, 123, 126, 66, "Editor reads it", "#d4e1f5", "#0000ff", 3, "Times New Roman", 17, "rounded=1;"),
+    ("c", 419, 131, 112, 52, "Two reviewers", "#DAE8FC", "#6c8ebf", 1, "Comic Sans MS", 14, "rounded=1;"),
+    ("d", 602, 111, 118, 94, "Good enough?", "#ffe6cc", "#d79b00", 1, "Helvetica", 11, "rhombus;"),
+    ("e", 784, 126, 104, 62, "Publish!", "#cdeb8b", "#00cc00", 4, "Verdana", 18, "rounded=1;fontStyle=1;"),
+    ("f", 236, 262, 109, 47, "Sorry, no", "#ffcccc", "#ff0000", 2, "Times New Roman", 13, ""),
+    ("g", 596, 266, 131, 55, "Authors revise", "#d5e8d4", "#82b366", 1, "Comic Sans MS", 15, ""),
+]
+LINE = [((164, 157), (221, 155), 1, "#000000", "classic"), ((357, 158), (414, 156), 2, "#333333", "block"), ((536, 156), (597, 159), 1, "#000000", "open"),
+        ((726, 158), (779, 156), 3, "#000000", "block"), ((291, 194), (289, 257), 1, "#FF0000", "classic"), ((662, 210), (660, 261), 2, "#000000", "block")]
+BACK = [(591, 294), (476, 296), (474, 188)]                       # from "revise" back to the reviewers
+NOTE = [("yes", 742, 130, 12, "Verdana"), ("not yet", 684, 226, 10, "Times New Roman"), ("not for us", 326, 214, 16, "Comic Sans MS")]
+
+
+def main():
+    ap = argparse.ArgumentParser(); ap.add_argument("--out", default="peer_review.drawio"); a = ap.parse_args()
+    c = ['<mxCell id="0"/>', '<mxCell id="1" parent="0"/>']
+    for i, x, y, w, h, t, fill, line, sw, font, size, extra in BOX:
+        c.append(f'<mxCell id="{i}" value="{html.escape(t)}" style="{extra}whiteSpace=wrap;html=1;fillColor={fill};strokeColor={line};strokeWidth={sw};fontFamily={font};fontSize={size};" '
+                 f'vertex="1" parent="1"><mxGeometry x="{x}" y="{y}" width="{w}" height="{h}" as="geometry"/></mxCell>')
+    pt = lambda p, k: f'<mxPoint x="{p[0]}" y="{p[1]}" as="{k}"/>'  # noqa: E731
+    for i, (p, q, sw, col, head) in enumerate(LINE):
+        c.append(f'<mxCell id="l{i}" style="endArrow={head};html=1;strokeColor={col};strokeWidth={sw};" edge="1" parent="1"><mxGeometry relative="1" as="geometry">{pt(p, "sourcePoint")}{pt(q, "targetPoint")}</mxGeometry></mxCell>')
+    c.append(f'<mxCell id="back" style="endArrow=classic;html=1;dashed=1;strokeColor=#000000;" edge="1" parent="1"><mxGeometry relative="1" as="geometry">{pt(BACK[0], "sourcePoint")}{pt(BACK[2], "targetPoint")}'
+             f'<Array as="points"><mxPoint x="{BACK[1][0]}" y="{BACK[1][1]}"/></Array></mxGeometry></mxCell>')
+    for i, (t, x, y, size, font) in enumerate(NOTE):
+        c.append(f'<mxCell id="n{i}" value="{t}" style="text;html=1;align=center;verticalAlign=middle;fontSize={size};fontFamily={font};" vertex="1" parent="1"><mxGeometry x="{x - 40}" y="{y - 10}" width="80" height="20" as="geometry"/></mxCell>')
+    with open(a.out, "w", encoding="utf-8", newline="\n") as f:
+        f.write('<mxfile host="app.diagrams.net"><diagram id="p" name="Page-1"><mxGraphModel dx="900" dy="600" grid="1" gridSize="10" guides="1" page="1" pageWidth="930" pageHeight="360" math="0"><root>' + "".join(c) + "</root></mxGraphModel></diagram></mxfile>\n")
+    print("wrote", a.out)
+
+
+if __name__ == "__main__":
+    main()
 '''
 
 # ================================================================================================
@@ -9503,6 +9973,121 @@ opacity:
 
 shape:
   corner_radius: 6
+'''
+
+# ================================================================================================
+FILES['examples/L_screening/build.py'] = r'''"""Prototypes for passage L (study selection, as in every systematic review). Run: python ../../scripts/prototype.py .
+
+All sizes and remainders are computed from the numbers of the passage, so a wrong subtraction would show up as an assertion.
+"""
+import math
+from figlib import *
+
+FOUND, DUP, SCREENED, OUT1, READ, OUT2, KEPT = 1284, 312, 972, 821, 151, 109, 42
+WHY = [("wrong people", 48), ("no control group", 37), ("no sleep data", 24)]
+assert FOUND - DUP == SCREENED and SCREENED - OUT1 == READ and READ - OUT2 == KEPT == READ - sum(n for _, n in WHY)
+STAGES = [("database", "Records found", FOUND), ("filter", "Titles and abstracts", SCREENED), ("book-open", "Read in full", READ), ("circle-check", "Trials included", KEPT)]
+
+
+def v1(d):
+    """The classic flow: stages down the left, what is left out on the right."""
+    outs = [("duplicates", DUP, None), ("not relevant", OUT1, None), ("excluded", OUT2, WHY)]
+    for i, (ic, t, n) in enumerate(STAGES):
+        y = 24 + i * 104; last = i == 3
+        d.rect(24, y, 330, 68, fill="algos" if last else "background", stroke="algos" if last else "primary", rounded=True, id=f"s{i}")
+        c = "background" if last else "primary"
+        d.pictogram(ic, 62, y + 34, 34, color=c)
+        d.text(t, 94, y + 34, anchor="w", size="body", color=c); d.text(f"**{n:,}**", 338, y + 34, anchor="e", size="title", color=c)
+        if i: d.edge([], src=f"s{i - 1}", tgt=f"s{i}", exit=(.5, 1), entry=(.5, 0), color="primary", sw="thick")
+    for i, (t, n, why) in enumerate(outs):
+        y = 24 + i * 104 + 86
+        d.dot(189, y, 4, fill="clips"); d.edge([(189, y), (430, y)], color="clips", sw="normal")
+        d.text(f"**{n}** {t}", 440, y, anchor="w", size="body", color="clips")
+        for k, (r, m) in enumerate(why or []): d.text(f"{m}  {r}", 440, y + 22 + 18 * k, anchor="w", size="small", color="neutral")
+
+
+def v2(d):
+    """A funnel whose width is the number of records: the eye sees where most are lost."""
+    x0, x1, mid, full = 96, 684, 172, 230
+    X = [x0 + (x1 - x0) * i / 3 for i in range(4)]
+    h = [full * n / FOUND for *_, n in STAGES]
+    for i in range(3):
+        a, b, m = X[i], X[i + 1], (X[i] + X[i + 1]) / 2
+        top = [(a, mid - h[i] / 2)] + [(a + (b - a) * t / 10, mid - (h[i] + (h[i + 1] - h[i]) * (1 - math.cos(math.pi * t / 10)) / 2) / 2) for t in range(1, 11)]
+        d.freeform(top + [(x, 2 * mid - y) for x, y in reversed(top)], fill="figs" if i < 2 else "algos", fill_opacity=[22, 38, 60][i], id="flow")
+        lost = [DUP, OUT1, OUT2][i]
+        y = mid - (0 if i < 2 else 70)
+        d.text(f"**−{lost}**", m - (16 if i == 1 else 0), y - 9, size="heading", color="clips")
+        d.text(["duplicates", "not relevant", "excluded"][i], m - (16 if i == 1 else 0), y + 11, size="small", color="text")
+    for i, (ic, t, n) in enumerate(STAGES):
+        d.line([(X[i], mid - h[i] / 2), (X[i], mid + h[i] / 2)], color="primary", sw="heavy")
+        up = mid - h[i] / 2
+        d.text(f"**{n:,}**", X[i], up - 18, size="kpi" if i in (0, 3) else "title", color="algos" if i == 3 else "primary")
+        d.text(t, X[i], 316, size="body"); d.pictogram(ic, X[i], 350, 30, color="algos" if i == 3 else "primary")
+
+
+def v3(d):
+    """One dot per record: nothing is a bar, everybody counts."""
+    kinds = [(KEPT, "algos", "included"), (OUT2, "clips", "read, then excluded"), (OUT1, "figs", "excluded by title or abstract"), (DUP, "neutral", "duplicates")]
+    cols, step = 72, 10.2; n = 0
+    for k, hue, _ in kinds:
+        for _ in range(k):
+            d.dot(28 + (n // 18) * step, 32 + (n % 18) * step, 3.9, fill=hue, opacity=None if hue in ("algos", "clips") else 45); n += 1
+    assert n == FOUND
+    y = 246
+    for (k, hue, t), x in zip(kinds, (24, 209, 394, 579)):
+        d.dot(x + 8, y, 7, fill=hue); d.text(f"**{k}**", x + 22, y, anchor="w", size="heading", color=hue if hue != "neutral" else "text"); d.text(t, x, y + 24, anchor="w", size="small")
+    d.text(f"**{FOUND:,} records, one dot each.** Only 1 in {round(FOUND / KEPT)} made it into the review.", 24, 306, anchor="w", size="body")
+
+
+INFERRED = ["v2: the width of the band is proportional to the number of records", f"v3: 'only 1 in {round(FOUND / KEPT)}' = 1,284 / 42, rounded"]
+ALLOWED_TERMS = ["dot", "each", "found", "relevant", "made", "only", "into", "title", "abstract", "one"]
+
+VARIANTS = [
+    dict(key="v1", name="flow", size=(660, 420), build=v1, about="Stages and exclusions, the layout that review guidelines ask for.",
+         caption="Selection of studies: 42 of 1,284 records were included."),
+    dict(key="v2", name="funnel", size=(780, 380), build=v2, about="A band as wide as the number of records left.",
+         caption="Most records were excluded by title and abstract."),
+    dict(key="v3", name="dots", size=(780, 330), build=v3, about="Every record is a dot, coloured by its fate.",
+         caption="Each dot is one of the 1,284 records found."),
+]
+'''
+
+# ================================================================================================
+FILES['examples/L_screening/passage.md'] = r'''# Study selection — does music help people sleep? (invented numbers)
+
+The search of four databases returned 1,284 records. After removing 312 duplicates, two readers screened the titles and abstracts of 972 records
+and excluded 821. They read the remaining 151 reports in full and excluded 109 of them: 48 studied the wrong people, 37 had no control group and
+24 reported no sleep data. The review includes 42 trials.
+'''
+
+# ================================================================================================
+FILES['examples/L_screening/theme.yaml'] = r'''# Theme of this example: tidytools, with two pale fills.
+# Ink carries the message, one accent per tool, amber marks the one thing to look at.
+# 780-px canvas = 6.5 in, like print_780. The same colours drive the logos (tools/brand.py) and the videos.
+colors:
+  primary: "#16263f"      # ink: text on paper, main shapes
+  secondary: "#2f6fd0"    # tidyfigs blue: second category, highlights
+  neutral: "#8a94a3"      # context, frames, muted notes
+  text: "#16263f"
+  background: "#ffffff"
+  paper: "#f7f5f0"        # warm panel background
+  figs: "#2f6fd0"
+  clips: "#de5b3a"
+  algos: "#12907a"
+  drafts: "#7556c9"
+  amber: "#eda323"        # one highlight per figure
+fonts:
+  sans:  { family: "Helvetica" }
+  serif: { family: "Times New Roman" }
+  mono:  { family: "Courier New" }
+default_font: sans
+sizes: { kpi: 30, title: 22, heading: 18, body: 16, label: 15, small: 13, equation: 24, eq_term: 18, eq_small: 15 }
+line_height: 1.2
+strokes: { hairline: 0.75, thin: 1, normal: 1.5, thick: 2.25, heavy: 3.5 }
+opacity: { wash: 9, tint: 18, soft: 35, strong: 60 }
+shape:   { corner_radius: 10, shadow: false }
+spacing: { padding: 12, gap: 24 }
 '''
 
 

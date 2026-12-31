@@ -1,0 +1,26 @@
+# Theme of this example: tidytools, with two pale fills.
+# Ink carries the message, one accent per tool, amber marks the one thing to look at.
+# 780-px canvas = 6.5 in, like print_780. The same colours drive the logos (tools/brand.py) and the videos.
+colors:
+  primary: "#16263f"      # ink: text on paper, main shapes
+  secondary: "#2f6fd0"    # tidyfigs blue: second category, highlights
+  neutral: "#8a94a3"      # context, frames, muted notes
+  text: "#16263f"
+  background: "#ffffff"
+  paper: "#f7f5f0"        # warm panel background
+  figs: "#2f6fd0"
+  clips: "#de5b3a"
+  algos: "#12907a"
+  drafts: "#7556c9"
+  amber: "#eda323"        # one highlight per figure
+fonts:
+  sans:  { family: "Helvetica" }
+  serif: { family: "Times New Roman" }
+  mono:  { family: "Courier New" }
+default_font: sans
+sizes: { kpi: 30, title: 22, heading: 18, body: 16, label: 15, small: 13, equation: 24, eq_term: 18, eq_small: 15 }
+line_height: 1.2
+strokes: { hairline: 0.75, thin: 1, normal: 1.5, thick: 2.25, heavy: 3.5 }
+opacity: { wash: 9, tint: 18, soft: 35, strong: 60 }
+shape:   { corner_radius: 10, shadow: false }
+spacing: { padding: 12, gap: 24 }

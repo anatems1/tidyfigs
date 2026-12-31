@@ -204,18 +204,18 @@ def svg(name, size=24, color="currentColor", width=2, fill="none"):
             f'stroke="{color}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round">{svg_paths(name)}</svg>')
 
 
-def stencil(name):
-    """draw.io style value 'stencil(...)' - a native vector shape."""
+def stencil(name, paths=None, w=24, h=24):
+    """draw.io style value 'stencil(...)' - a native vector shape. paths: your own SVG paths on a w x h grid (then name is only a label)."""
     out = []
-    for d in get(name)["d"]:
+    for d in paths or get(name)["d"]:
         out.append("<path>")
         for s in segments(d):
             v = [f"{a:.2f}" for a in s[1:]]
             out.append({"M": '<move x="{0}" y="{1}"/>', "L": '<line x="{0}" y="{1}"/>', "Z": "<close/>",
                         "C": '<curve x1="{0}" y1="{1}" x2="{2}" y2="{3}" x3="{4}" y3="{5}"/>'}[s[0]].format(*v))
         out.append("</path><fillstroke/>")
-    xml = ('<shape name="%s" w="24" h="24" aspect="fixed" strokewidth="inherit"><foreground><linejoin join="round"/>'
-           '<linecap cap="round"/>%s</foreground></shape>' % (name, "".join(out)))
+    xml = ('<shape name="%s" w="%g" h="%g" aspect="%s" strokewidth="inherit"><foreground><linejoin join="round"/>'
+           '<linecap cap="round"/>%s</foreground></shape>' % (name, w, h, "variable" if paths else "fixed", "".join(out)))
     z = zlib.compressobj(9, zlib.DEFLATED, -15)
     raw = z.compress(urllib.parse.quote(xml, safe="~()*!.'").encode()) + z.flush()
     return "stencil(" + base64.b64encode(raw).decode() + ")"

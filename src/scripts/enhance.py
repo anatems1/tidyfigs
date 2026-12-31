@@ -16,6 +16,9 @@ Passes (each logs what it changed to stdout and, with --log, appends to a CHANGE
   --strokes       snap stroke widths to theme stroke roles; unify arrow-head sizes (--head 6)
   --align         snap near-miss alignments (<= --tol px, default 3) among comparable shapes
   --attach        attach free edge ends lying within --attach-tol px (default 8) of a shape border
+  --flowchart     only for box-and-arrow charts, not part of --all: attaches both ends of every arrow at the middle of
+                  a side, makes near-equal boxes equal, lines up rows, evens gaps, one line width and arrow head, and
+                  puts each label next to its arrow. Replaces --align and --attach
   --fit-page M    move content to (M, M) and set the page to content + 2M
   --math          turn the diagram math flag on if any label is $$LaTeX$$
 Default output: "<stem>#ENHANCED.drawio" next to the input (suffix configurable with --suffix).
@@ -312,6 +315,100 @@ def pass_attach(doc, log, tol=8.0):
     log(f"attach: {n} free edge ends attached to the shape they touch")
 
 
+def pass_flowchart(doc, theme, log, tol=9.0, attach_tol=16.0):
+    """For box-and-arrow charts only (never for plots): every arrow is attached at both ends in the middle of a side, boxes of similar size
+    become equal, rows and columns line up with equal gaps, one line width, one arrow head, labels stand next to their arrow."""
+    strokes, sizes, colors = theme.get("strokes") or {}, theme.get("sizes") or {}, theme.get("colors") or {}
+    line = float(strokes.get("normal", 1.5))
+    boxes = [v for v in doc.vertices() if not v.is_text and not v.is_image and v.plain.strip() and v.abs_geo() and v.abs_geo()[2] >= 14]
+    med = lambda s: sorted(s)[len(s) // 2]  # noqa: E731
+    mid = lambda v: (lambda g: (g[0] + g[2] / 2, g[1] + g[3] / 2))(v.abs_geo())  # noqa: E731
+    # 1. arrows: which box, and which of its sides, did each end mean?
+    links = []
+    for e in doc.edges():
+        if e.get("shape") == "flexArrow" or (e.get("endArrow") == "none" and e.get("startArrow", "none") == "none"):
+            continue
+        ends = []
+        for side, ptag in (("source", "sourcePoint"), ("target", "targetPoint")):
+            v = next((b for b in boxes if b.id == e.el.get(side)), None)
+            p = next((p for p in e.geo_el.findall("mxPoint") if p.get("as") == ptag), None) if e.geo_el is not None else None
+            fx = None
+            if v is None and p is not None:
+                x, y = float(p.get("x", 0)), float(p.get("y", 0))
+                def dist(b):
+                    g = b.abs_geo(); return math.hypot(max(g[0] - x, 0, x - g[0] - g[2]), max(g[1] - y, 0, y - g[1] - g[3]))
+                v = min(boxes, key=dist, default=None)
+                if v is not None and dist(v) > attach_tol:
+                    v = None
+                if v is not None:
+                    g = v.abs_geo()
+                    fx = min(((0, .5), (1, .5), (.5, 0), (.5, 1)), key=lambda f: math.hypot(g[0] + f[0] * g[2] - x, g[1] + f[1] * g[3] - y))
+            ends.append((v, fx, p))
+        if ends[0][0] is None or ends[1][0] is None or ends[0][0] is ends[1][0]:
+            continue
+        links.append([e, *ends])
+    # 2. boxes: near-equal ones become equal, then rows, equal gaps, columns
+    plain = [b for b in boxes if not any(t in b.tokens or b.get("shape") == t for t in ("rhombus", "ellipse", "triangle"))]
+    same = 0
+    if len(plain) > 2:
+        W, H = med([b.abs_geo()[2] for b in plain]), med([b.abs_geo()[3] for b in plain])
+        for b in plain:
+            g = b.abs_geo()
+            if abs(g[2] / W - 1) <= .25 and abs(g[3] / H - 1) <= .25:
+                b.set_abs_geo(x=g[0] + (g[2] - W) / 2, y=g[1] + (g[3] - H) / 2, w=W, h=H); same += 1
+    from drawio_kit import measure_line
+    for b in boxes:                                                                  # a diamond holds text only in its middle half
+        if b not in plain and "rhombus" in (*b.tokens, b.get("shape")):
+            g, px = b.abs_geo(), float(sizes.get("body", b.get("fontSize", 12)))
+            need = 1.6 * max(measure_line([dict(text=t, bold=False, italic=False)], "Helvetica", px) for t in b.plain.split("\n"))
+            if g[2] < need: b.set_abs_geo(x=g[0] - (need - g[2]) / 2, w=need)
+    row = {}
+    for b in sorted(boxes, key=lambda b: mid(b)[1]):
+        k = next((k for k in row if abs(k - mid(b)[1]) <= 2 * tol), None)
+        row.setdefault(mid(b)[1] if k is None else k, []).append(b)
+    for bs in row.values():
+        y = med([mid(b)[1] for b in bs]); bs.sort(key=lambda b: mid(b)[0])
+        for b in bs: b.set_abs_geo(y=y - b.abs_geo()[3] / 2)
+        gaps = [q.abs_geo()[0] - p.abs_geo()[0] - p.abs_geo()[2] for p, q in zip(bs, bs[1:])]
+        if len(gaps) > 1 and min(gaps) > 0 and max(gaps) <= 1.8 * min(gaps):       # meant to be equal
+            x = bs[0].abs_geo()[0]
+            for b in bs: b.set_abs_geo(x=x); x += b.abs_geo()[2] + sum(gaps) / len(gaps)
+    for _, (a, _, _), (b, _, _) in links:                                             # a box straight above or below its partner
+        d = mid(a)[0] - mid(b)[0]
+        if 0 < abs(d) <= 5 * tol and abs(mid(a)[1] - mid(b)[1]) > b.abs_geo()[3]:
+            b.set_abs_geo(x=b.abs_geo()[0] + d)
+    # 3. one look
+    corner = sum(b.get("rounded") == "1" for b in plain) * 2 >= len(plain)
+    for b in boxes:
+        b.set_style(strokeWidth=line, fontSize=sizes.get("body", b.get("fontSize")))
+        if b in plain:
+            b.set_style(rounded=1, absoluteArcSize=1, arcSize=16) if corner else b.set_style(rounded=0)
+    ink = colors.get("text", "#000000")
+    labels = [t for t in doc.vertices() if t.is_text]
+    for e, (a, fa, pa), (b, fb, pb) in links:
+        for side, v, f, p, n in (("source", a, fa, pa, "exit"), ("target", b, fb, pb, "entry")):
+            if f is None: continue
+            e.el.set(side, v.id); e.geo_el.remove(p)
+            e.set_style(**{n + "X": f[0], n + "Y": f[1], n + "Dx": 0, n + "Dy": 0})
+        way = e.geo_el.find("Array")
+        if way is not None and fa and fb and len(way) == 1:                          # one bend: draw.io finds it from the two sides
+            e.geo_el.remove(way)
+        e.set_style(edgeStyle="orthogonalEdgeStyle", rounded=1, strokeWidth=line, endArrow="block", endFill=1, endSize=6)
+        c = e.get("strokeColor", "#000000")
+        if not is_hex(c) or math.hypot(*to_lab(hex2rgb(c))[1:]) < 25: e.set_style(strokeColor=ink)      # grey or black; coloured arrows mean something
+        if fa is None or fb is None: continue
+        A, B = a.abs_geo(), b.abs_geo()
+        p, q = (A[0] + fa[0] * A[2], A[1] + fa[1] * A[3]), (B[0] + fb[0] * B[2], B[1] + fb[1] * B[3])
+        mx, my = (p[0] + q[0]) / 2, (p[1] + q[1]) / 2
+        near = [t for t in labels if math.hypot(mid(t)[0] - mx, mid(t)[1] - my) < 60 and (abs(p[0] - q[0]) < 1 or abs(p[1] - q[1]) < 1)]
+        if near:
+            t = min(near, key=lambda t: math.hypot(mid(t)[0] - mx, mid(t)[1] - my)); g = t.abs_geo(); labels.remove(t)
+            if abs(p[1] - q[1]) < 1: t.set_abs_geo(x=mx - g[2] / 2, y=my - g[3] - 2).set_style(align="center")
+            else: t.set_abs_geo(x=mx + 8, y=my - g[3] / 2 - 2).set_style(align="left", spacingLeft=0)
+            t.set_style(fontSize=sizes.get("small", t.get("fontSize")), fontColor=ink)
+    log(f"flowchart: {len(links)} arrows attached at both ends, {same} boxes made equal, {len(row)} rows lined up, one line width and arrow head")
+
+
 def pass_fit(doc, log, margin=16.0):
     x, y, w, h = doc.content_bbox()
     dx, dy = margin - x, margin - y
@@ -342,8 +439,9 @@ def run(src, out=None, theme=None, brief=None, **opts):
     if opts.get("sizes"): pass_sizes(doc, th, br, log, opts.get("to_theme", False),
                                      theme_path=theme if isinstance(theme, str) and opts.get("update_theme") else None)
     if opts.get("strokes"): pass_strokes(doc, th, log, opts.get("head"))
-    if opts.get("attach"): pass_attach(doc, log, opts.get("attach_tol", 8.0))
-    if opts.get("align"): pass_align(doc, log, opts.get("tol", 3.0))
+    if opts.get("attach") and not opts.get("flowchart"): pass_attach(doc, log, opts.get("attach_tol", 8.0))
+    if opts.get("align") and not opts.get("flowchart"): pass_align(doc, log, opts.get("tol", 3.0))
+    if opts.get("flowchart"): pass_flowchart(doc, th, log, max(9.0, opts.get("tol", 9.0)), max(16.0, opts.get("attach_tol", 16.0)))
     if opts.get("fit_page") is not None: pass_fit(doc, log, opts["fit_page"])
     if opts.get("math"): pass_math(doc, log)
     out = out or enhanced_path(src, opts.get("suffix", "#ENHANCED"))
@@ -358,6 +456,7 @@ def main():
     ap.add_argument("--suffix", default="#ENHANCED")
     for f in ("colors", "fonts", "sizes", "strokes", "align", "attach", "math", "all"):
         ap.add_argument("--" + f, action="store_true")
+    ap.add_argument("--flowchart", action="store_true", help="box-and-arrow charts: attach, equalise, line up, one arrow style (not part of --all)")
     ap.add_argument("--fit-page", type=float, default=None)
     ap.add_argument("--to-theme", action="store_true", help="with --sizes: snap size levels to theme roles")
     ap.add_argument("--update-theme", action="store_true", help="with --sizes: write raised sizes back into the theme")
@@ -372,7 +471,7 @@ def main():
     forced = dict(m.split("=", 1) for m in a.map)
     print("enhance passes:")
     out, lines = run(a.drawio, a.out, a.theme, a.brief, colors=a.colors, fonts=a.fonts, sizes=a.sizes, strokes=a.strokes,
-                     align=a.align, attach=a.attach, math=a.math, fit_page=a.fit_page, max_de=a.max_de, map=forced,
+                     align=a.align, attach=a.attach, flowchart=a.flowchart, math=a.math, fit_page=a.fit_page, max_de=a.max_de, map=forced,
                      family=a.family, head=a.head, to_theme=a.to_theme, update_theme=a.update_theme, add_roles=a.add_roles, tol=a.tol, attach_tol=a.attach_tol, suffix=a.suffix)
     if a.log:
         with open(a.log, "a", encoding="utf-8") as fh:
