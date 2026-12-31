@@ -11,6 +11,7 @@
   one line width and arrow head, labels next to their arrows.
 - **Examples** for a broad audience: H pictogram explainer, I flatten the curve, J water cycle, K attention, L screening
   (three prototypes), M messy flow chart, 05 blurry JPEG.
+- **Example 04** has a new, neutral subject (two meanings of the word bank).
 - **README** rewritten; its pictures are built from the examples by `tools/make_docs_images.py`.
 
 ## 0.0.2 (toolkit 2.1), 2026-10-25

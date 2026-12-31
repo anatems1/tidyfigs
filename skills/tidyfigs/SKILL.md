@@ -331,7 +331,7 @@ one"):
 5. **Iterate on feedback per figure** ("boring", "confusing", "more images, fewer words, no code"):
    rebuild only that figure and carry the lesson into the following batches.
 6. Keep one consistent visual grammar across the set: same hue = same role (e.g. purple = gap /
-   rejected / loop), dark navy = the dissertation's own method or chosen path, headline numbers in
+   rejected / loop), dark navy = the author's own method or chosen path, headline numbers in
    `kpi` tiles, chapter tags in the accent color on their own line.
 
 ---

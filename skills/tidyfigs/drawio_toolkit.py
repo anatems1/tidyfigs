@@ -7971,7 +7971,7 @@ Shows: pseudo-3-D mesh surface (surface_mesh -> embedded SVG), wireframe cube wi
 z-ordering, seeded scatter points (inside a polygon with keep-out zones, and along a curve),
 photos cropped from the source (image_crop), translucent projection beams (polygon), stars,
 closed curved loop, dashed straight-line distance attached to two stars, callouts with pointers,
-small-caps serif title (raw HTML), justified serif caption with italics, credit line.
+small-caps serif title (raw HTML), justified serif caption with italics.
 Run with --image pointing at the source so the two photo crops can be extracted.
 """
 import math
@@ -7993,7 +7993,7 @@ def photo(d, bbox, label):
 
 
 def layout(d):
-    d.text('<span style="font-variant: small-caps">Visualizing the Manifold Hypothesis: Chunk A vs. Chunk B Geometry</span>',
+    d.text('<span style="font-variant: small-caps">Visualizing the Manifold Hypothesis: Two Meanings of a Bank</span>',
            704, 30, w=1200, size="title", font="serif", raw=True)
 
     # ================= Panel A =================
@@ -8013,8 +8013,8 @@ def layout(d):
                    nu=30, nv=14, bulge=38, fill="secondary", fill_opacity="tint", line="primary", id="manifold_surface")
     d.polygon([(143, 203), (143, 307), (282, 286), (280, 276)], fill="secondary", fill_opacity="beam", id="beam_A")
     d.polygon([(581, 215), (581, 343), (500, 309), (500, 301)], fill="chunk_b", fill_opacity="beam", id="beam_B")
-    photo(d, (49, 199, 143, 309), "sound concrete")
-    photo(d, (581, 211, 676, 346), "alligator cracking")
+    photo(d, (49, 199, 143, 309), "river bank")
+    photo(d, (581, 211, 676, 346), "savings bank")
     loop = [(300, 272), (318, 250), (380, 252), (455, 288), (470, 312), (400, 330), (372, 356), (330, 322), (312, 290), (300, 272)]
     d.line(loop, color="primary", sw=3, route="curved", id="manifold_loop")
     d.star(289, 281, 34, fill="secondary", id="star_A")
@@ -8026,9 +8026,9 @@ def layout(d):
     for p in ([(152, 165), (152, 465)], [(152, 165), (330, 110)], [(330, 110), (678, 165)], [(678, 165), (678, 505)],
               [(152, 465), (340, 590)], [(340, 590), (678, 505)]):                                   # front edges
         d.line(p, sw="normal")
-    d.text("{secondary|**CHUNK A:**} Sound\nConcrete Pavement\n(3,072-D Vector)", 128, 160)
+    d.text("{secondary|**CHUNK A:**} We\nsat on the bank\n(3,072-D Vector)", 128, 160)
     d.text("**Latent Manifold** of\nMeaningful Human\nLanguage", 565, 145)
-    d.text("{chunk_b|**CHUNK B:**}\nAlligator\nCracking\nDistress\n(3,072-\nD Vector)", 96, 388)
+    d.text("{chunk_b|**CHUNK B:**}\nThe bank\nraised its\nrates\n(3,072-\nD Vector)", 96, 388)
     d.text("**Geometric Distance**\n(Cosine Similarity,\nstraight line - Mismatch)", 592, 402, size="label")
     d.text("**True Semantic**\n**Distance** along Manifold", 170, 548)
     arr = dict(route="curved", sw="normal", head_size=7)
@@ -8061,23 +8061,21 @@ def layout(d):
     d.star(877, 325, 34, fill="secondary", id="star_A_2d")
     d.star(1067, 276, 34, fill="secondary", opacity="chunk_c", id="star_C_2d")
     d.star(1227, 343, 34, fill="chunk_b", id="star_B_2d")
-    d.text("Clustering of related pavement\nengineering concepts", 1032, 157)
+    d.text("Related meanings\nlie close together", 1032, 157)
     d.arrow([(947, 190), (895, 195), (890, 250)], **arr)
     d.arrow([(1117, 180), (1175, 185), (1178, 228)], **arr)
     d.text("{secondary|**Chunk A:**}", 870, 284, size="subheading")
-    d.text("**Chunk C:**\nMinor Joint Spalling", 1068, 236)
-    d.text("**Chunk D:**\nModerate\nSurface Scaling", 1262, 242)
-    d.text("{chunk_b|**Chunk B:**}\nAlligator Cracking", 1068, 344, size="subheading")
+    d.text("**Chunk C:**\nA Toll Bridge", 1068, 236)
+    d.text("**Chunk D:**\nA Loan for\na House", 1262, 242)
+    d.text("{chunk_b|**Chunk B:**}\nSavings Bank", 1068, 344, size="subheading")
     d.arrow([(842, 402), (1010, 495), (1212, 380)], **arr)
     d.arrow([(848, 412), (1040, 560), (1266, 408)], **arr)
     d.text("**Semantic Continuity**\npreserved by\nManifold Hypothesis", 1043, 520)
     d.callout(1162, 475, 186, 82, "**RAG target:** Retrieve\ncontext based on local\nmanifold proximity.",
               tip=(1228, 384), base_at=1232, size="label", id="callout_rag")
 
-    # ================= credit + caption =================
-    d.text("Figure adapted from Mason Smetana\u2019s Doctoral Dissertation (University of Pittsburgh, "
-           "Swanson School of Engineering, 2026).", 1393, 607, anchor="e", size="small")
-    d.text("Figure 1: Geometric representation of the Manifold Hypothesis applied to two engineering text chunks. "
+    # ================= caption =================
+    d.text("Figure 1: Geometric representation of the Manifold Hypothesis applied to two sentences with the word bank. "
            "(A) Shows Chunk A and Chunk B in high-dimensional ambient space. While computationally close in D-space, "
            "straight-line distance misinterprets the manifold curvature. (B) Illustrates the same points on an unfolded "
            "2D semantic manifold, where true conceptual *proximity* and *continuity* are revealed, critical for "
